@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.1.1 — 2026-12-03
+
+### Fixed — names
+
+- A git spec's name is now derived from its repository, so no line in `plugins.txt` is
+  nameless. `packageNameOf('git+https://…/dsh-thing.git#abc')` returns `dsh-thing`.
+- That derived name is only a **candidate**: `github.com/lhh010/dsh-file-trace` publishes
+  itself as `@dsh-external/dsh-file-trace`, so the installer now matches on the spec
+  string the package manager wrote rather than trusting the URL's basename. Without this,
+  the profile gained a phantom dependency beside the real one, and the verify step at the
+  end of the install rolled the whole thing back.
+- A vendored tarball's package name is read out of `package/package.json` inside the
+  archive. A file name is not a package name, and guessing one left a literal `"null"`
+  key in `package.json` — a key nothing could ever look up.
+- `setDependency` and `addBundle` now refuse a null or empty name instead of writing it.
+
+### Fixed — the profile's patch file
+
+- Appending to a fresh profile dropped the `[]` placeholder. A new profile's
+  `cordis.patch.yml` is the flow scalar `[]`, and appending below it produced two root
+  nodes: the parser kept the last entry and silently discarded the rest. Every config
+  entry after the first was lost. Now the placeholder line is removed on first append and
+  the surrounding comments are kept.
+
+### Fixed — archived bytes
+
+- `vendor/` tarballs no longer carry a ustar member with an empty name (GNU tar rewrites
+  that to `.` and warns).
+
 ## 0.1.0 — 2026-12-03
 
 First release.

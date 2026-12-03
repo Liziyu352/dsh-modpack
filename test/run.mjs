@@ -17,7 +17,7 @@
  * step, not a unit test).
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { test } from 'node:test'
@@ -566,6 +566,118 @@ test('pack: the tarball named in plugins.txt is the one that was written', async
   // And the pack's own validator agrees.
   const inspected = await tools.find((tool) => tool.name === 'modpack_inspect').execute({ root }, {})
   assert.equal(inspected.ok, true, JSON.stringify(inspected.errors))
+})
+
+test('vendor: a symlink inside the package is archived, one that escapes is not', async (t) => {
+  const { vendorDirectory } = await import('../lib/packer.js')
+  const fsx = await import('../lib/fsx.js')
+  const { readTar } = await import('../lib/tar.js')
+  const { gunzipSync } = await import('node:zlib')
+
+  const root = join(tmpdir(), `modpack-symlink-${process.pid}-${Date.now()}`)
+  fsx.ensureDir(join(root, 'pkg', 'lib'))
+  t.after(() => fsx.removeTree(root))
+
+  fsx.writeJsonAtomic(join(root, 'pkg', 'package.json'), {
+    name: '@t/syn', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  })
+  fsx.writeAtomic(join(root, 'pkg', 'lib', 'real.js'), 'console.log(1)\n')
+  // Inside → the reader can reproduce the bytes, so flatten it.
+  symlinkSync(join('real.js'), join(root, 'pkg', 'lib', 'alias.js'))
+  // Outside → archiving the bytes would ship a file the author never published.
+  fsx.writeAtomic(join(root, 'secret.txt'), 'not mine to ship\n')
+  symlinkSync(join(root, 'secret.txt'), join(root, 'pkg', 'escape.txt'))
+
+  // A `link:` dependency is how such a package reaches a profile, so this is the
+  // shape that matters: the source directory is reached through a symlink.
+  symlinkSync(join(root, 'pkg'), join(root, 'linked'))
+
+  const result = vendorDirectory(join(root, 'out'), {
+    name: '@t/syn', target: join(root, 'linked'), targetDir: join(root, 'linked'),
+  })
+  assert.equal(result.files, 3, 'package.json, lib/real.js and lib/alias.js')
+
+  const tar = readTar(gunzipSync(readFileSync(join(root, 'out', 'vendor', 't__syn-1.0.0.tar.gz'))))
+  const paths = tar.entries.map((entry) => entry.path).sort()
+  assert.deepEqual(paths, ['package/lib/alias.js', 'package/lib/real.js', 'package/package.json'])
+  // The flattened name holds the target's bytes, not a link entry.
+  const alias = tar.entries.find((entry) => entry.path === 'package/lib/alias.js')
+  assert.equal(alias.content.toString('utf8'), 'console.log(1)\n')
+  assert.ok(result.warnings.some((warning) => warning.includes('escape.txt') && warning.includes('outside')))
+})
+
+test('patch: appending to a fresh profile drops the [] placeholder', async () => {
+  const { mergePatchText } = await import('../lib/profile-writer.js')
+  const { parse } = await import('../lib/yaml.js')
+
+  // The bug this guards: a new profile's patch file is the flow scalar `[]`.
+  // Appending below it built two YAML roots, so the parser kept only the last
+  // entry and every earlier one vanished without an error.
+  const template = '# Your patch layer for this dsh profile.\n# a top-level YAML array.\n[]\n'
+  const merged = mergePatchText(template, [
+    { ids: ['web'], yaml: '- id: web\n  config:\n    a: 1\n' },
+    { ids: ['other'], yaml: '- id: other\n  config:\n    b: 2\n' },
+  ])
+  const value = parse(merged.text)
+  assert.ok(Array.isArray(value), 'the merged file must parse as one sequence')
+  assert.equal(value.length, 2)
+  assert.equal(value[0].id, 'web')
+  assert.equal(value[1].id, 'other')
+  // The comments above it survive — they are DSH's own explanation of the layer.
+  assert.match(merged.text, /# a top-level YAML array\./)
+  assert.doesNotMatch(merged.text, /^\[\]$/m)
+})
+
+test('plugins-txt: a git spec names its repository, so no line is nameless', async () => {
+  const { packageNameOf, classifySpec } = await import('../lib/plugins-txt.js')
+
+  // The bug this guards: every git line resolved to `null`, and the installer
+  // then wrote a literal "null" key into package.json — one per git plugin.
+  assert.equal(classifySpec('git+https://github.com/o/dsh-thing.git#abc'), 'git')
+  assert.equal(packageNameOf('git+https://github.com/o/dsh-thing.git#abc'), 'dsh-thing')
+  assert.equal(packageNameOf('git+https://github.com/o/dsh-thing.git'), 'dsh-thing')
+  assert.equal(packageNameOf('git+ssh://git@github.com/o/repo.git#abc'), 'repo')
+  assert.equal(packageNameOf('git@github.com:o/repo.git'), 'repo')
+  assert.equal(packageNameOf('o/repo#abc1234'), 'repo')
+  // A commit hash must never leak into the name.
+  assert.equal(packageNameOf('git+https://github.com/o/x.git#0123456789abcdef0123456789abcdef01234567'), 'x')
+
+  // A file path still names no package — that is what the tarball reader is for.
+  assert.equal(packageNameOf('./vendor/x-1.0.0.tar.gz'), null)
+})
+
+test('install: a vendored tarball is installed under its real package name', async (t) => {
+  const installer = await import('../lib/installer.js')
+  const packer = await import('../lib/packer.js')
+  const fsx = await import('../lib/fsx.js')
+  const root = join(tmpdir(), `modpack-vname-${process.pid}-${Date.now()}`)
+  fsx.ensureDir(root)
+  t.after(() => fsx.removeTree(root))
+
+  // A real package directory, packed by the real packer, so the assertion is
+  // about the actual bytes rather than a hand-written fixture.
+  const source = join(root, 'source')
+  fsx.ensureDir(source)
+  fsx.writeJsonAtomic(join(source, 'package.json'), {
+    name: '@scope/vendored-thing',
+    version: '2.1.0',
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  })
+  const modpackRoot = join(root, 'pack')
+  fsx.ensureDir(modpackRoot)
+  const packed = packer.vendorDirectory(modpackRoot, {
+    name: '@scope/vendored-thing',
+    target: source,
+    targetDir: source,
+    version: '2.1.0',
+  })
+
+  // The bug this guards: `packageNameOf('./vendor/x.tar.gz')` is null, so an
+  // installer that trusts the spec installs under a file name — and pnpm then
+  // refuses or keys it unfindably.
+  const name = installer.packageNameFromTarball(join(modpackRoot, packed.path.replace(/^\.\//, '')))
+  assert.equal(name, '@scope/vendored-thing')
+  assert.equal(installer.packageNameFromTarball(join(root, 'absent.tar.gz')), null)
 })
 
 test('install: a git spec keeps its commit and never gets a version suffix', async () => {

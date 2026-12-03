@@ -151,10 +151,15 @@ export function parsePluginsTxt(text) {
 
 /** 'dsh-mnemon@^0.5.0' -> 'dsh-mnemon'
  *  '@a/b@1.0.0'         -> '@a/b'
- *  'git+https://x/y.git#abc' -> 'y'（取 repo basename，去 .git）
- *  './vendor/x-1.0.0.tar.gz' -> 'x-1.0.0'（取 tarball 名，去版本号由 packer 另存） */
+ *  'git+https://x/y.git#abc' -> 'y'（取 repo basename，去 .git 与 #fragment）
+ *  './vendor/x-1.0.0.tar.gz' -> null（文件名不是包名，见下） */
 export function packageNameOf(spec) { /* 见实现 */ }
 ```
+
+**关于返回 `null` 的两种情形（v1.1 修正）**：
+
+- **git spec 能推出名字**，但推出来的名字**只是仓库名，不保证是包名**。反例：`github.com/lhh010/dsh-file-trace` 实际的 `package.json` 里叫 `@dsh-external/dsh-file-trace`。所以 `packageNameOf` 给出的是**候选名**，installer 必须再用「spec 字符串是否已在 `dependencies` 里逐字出现」来校正（见 `lib/installer.js` 的 `dependencyKeyFor`）。
+- **path / tarball spec 一律返回 `null`**：`./vendor/x-1.0.0.tar.gz` 这个名字里没有任何包名信息，猜出来的任何东西都会在 `package.json` 里留下一个查不到的键。真实名字只能从 tarball 里的 `package/package.json` 读（`packageNameFromTarball`）。
 
 **写入算法**：
 

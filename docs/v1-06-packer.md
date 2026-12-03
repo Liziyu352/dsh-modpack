@@ -160,10 +160,25 @@ plugins.txt 写：./vendor/dsh-global-todo-connector-0.9.0.tar.gz  # 0.9.0
 ```
 
 **关键点**：
-- `--transform 's,^,package/,'` 让 tarball 内有一个顶层 `package/` 目录，这是 npm tarball 的规范形态，`pnpm add ./x.tar.gz` 认。
-- 版本从源目录的 `package.json` 读。
+- 必须有顶层 `package/` 目录，这是 npm tarball 的规范形态，`pnpm add ./x.tar.gz` 认。
+- 版本从源目录的 `package.json` 读（**不是**从 `node_modules` 读 —— link 依赖的目标目录才是权威）。
 - 若源目录没有 `package.json` → `abort('not-a-package')`。
 - 若源目录有 `prepare` / `prepack` 脚本 → **warn**，因为它们没跑过，tarball 里可能是未构建的源码。
+
+#### 4.1.1 符号链接（v1.1）
+
+`link:` 依赖 `dsh.profile.bundles` 里那条指向的，就是**本机某个真实目录**；包内出现符号链接是常态而不是例外。三种情形必须分开处理：
+
+| 情形 | 处理 | 理由 |
+|---|---|---|
+| 指向**包内**的文件（`lib/alias.js -> real.js`） | **展开成真实字节**归档 | 读者能复现，扁平化后归档自包含 |
+| 指向**包外**的文件（`/etc/hostname`） | **拒绝** + warn | 归档它的字节等于把作者没发布的文件塞进别人的 profile；归档链接本身又让整合包依赖打包机的文件系统 |
+| **悬空**链接 | 拒绝 + warn | 没有字节可归档 |
+
+实现是 `lib/fsx.js` 的 `resolveLink(root, absolute)`：`realpathSync` 后判 `isInside(root, real)`。
+**判 `isInside` 时两边都要 `realpath`** —— 用未解析的父目录去比已解析的子路径，会在父目录本身是软链接时报 false，而 `link:` 依赖正好制造这种情形。
+
+目录型软链接（`shared -> lib`）**不展开**（会在 tar 里产生前缀重复的整个子树），只 warn。
 
 ### 4.2 为什么 git 源默认保留 URL
 
@@ -201,9 +216,12 @@ plugins.txt 写：./vendor/dsh-global-todo-connector-0.9.0.tar.gz  # 0.9.0
 Node 22+ 有 `zlib`，`tar` 格式本身很简单。最小实现：
 
 ```js
-// lib/tar.js —— 约 150 行
-// 只支持：写入普通文件、目录；POSIX ustar 头；不写符号链接（改为 warn）
-export async function createTarGz(srcDir, outPath, { prefix = 'package/', exclude = [] })
+// lib/tar.js —— 约 230 行
+// 只支持：写入普通文件、目录；POSIX ustar 头。
+// **不写符号链接成员**：调用方（packer）在归档前就把链接展开成它指向的字节，
+// 所以写进 tar 的永远只有普通文件 —— 这样任何 tar 实现都能原样解开。
+export function createTar(entries)   // entries: { path, content, mode?, mtime?, type? }
+export function readTar(buffer)      // → { entries, warnings }
 ```
 
 **为什么不用 `tar` 命令**：Windows 上不一定有；跨平台一致性；不需要外部进程。
