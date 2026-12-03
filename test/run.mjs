@@ -606,6 +606,28 @@ test('vendor: a symlink inside the package is archived, one that escapes is not'
   assert.ok(result.warnings.some((warning) => warning.includes('escape.txt') && warning.includes('outside')))
 })
 
+test('plugins: a registry dependency has no name in it, so one is never printed alone', async () => {
+  // pnpm writes `"@scope/thing": "0.4.22"` — the value is a bare version. Any
+  // report built from the value alone says `0.4.22 -> 0.4.22`, which is a row
+  // nobody can install and a name nobody can look up.
+  const packer = await import('../lib/packer.js')
+  assert.equal(
+    packer.specForDisplay({ name: '@scope/thing', dependency: '0.4.22', shape: 'registry' }),
+    '@scope/thing',
+  )
+  assert.equal(
+    packer.specForDisplay({ name: '@deepseek-ai/dsh-base', dependency: null, shape: 'installation' }),
+    '@deepseek-ai/dsh-base',
+  )
+  // A self-describing spec is passed through untouched: its value IS the spec.
+  const git = 'git+https://github.com/o/r.git#0123456789abcdef0123456789abcdef01234567'
+  assert.equal(packer.specForDisplay({ name: 'r', dependency: git, shape: 'git' }), git)
+  assert.equal(
+    packer.specForDisplay({ name: 'x', dependency: './vendor/x-1.0.0.tar.gz', shape: 'vendor' }),
+    './vendor/x-1.0.0.tar.gz',
+  )
+})
+
 test('schema: resolves schemastery from the profile, not from beside the sources', async (t) => {
   // A `link:`-installed plugin is resolved through its REAL path, so a bare
   // import of schemastery looks beside the sources and their ancestors — never
