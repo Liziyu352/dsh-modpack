@@ -28,6 +28,29 @@
 
 - `vendor/` tarballs no longer carry a ustar member with an empty name (GNU tar rewrites
   that to `.` and warns).
+- **Symlinks are resolved before archiving.** A `link:` dependency is often a repository
+  whose files point around; pnpm installs it as a symlink and everything works, so the
+  links were invisible to the packer until the pack was installed elsewhere and the tarball
+  had no such files in it. A link that stays inside the package is replaced by the bytes of
+  its target; one that escapes the package is skipped with a warning naming the file, because
+  archiving it would leak a file the package does not own and skipping silently would produce
+  a pack that looks complete. `isInside` resolves both sides before comparing: the parent is
+  frequently a symlink itself, and an unresolved comparison reports every file as outside.
+
+### Added — settings page
+
+- Five defaults are editable under Settings → General: `vendorGit`, `redact`, `saveExact`,
+  `allowPostInstall`, `snapshotDays`. The row also shows what the current profile would pack
+  (plugin count, vendor count, config fragments) by asking `GET /api/dsh-modpack/preview`.
+- **The schema is built in `apply()`, not at module load.** A `link:`-installed plugin is
+  resolved by Node through its real path, so `import('@deepseek-ai/schemastery')` searches
+  beside the sources and their ancestors and never finds the copy the profile linked. The
+  reference plugins work around that by keeping a second copy of schemastery in their own
+  directory, which pins a version that then drifts. Here `Config` is a live binding assigned
+  once the profile directory is known; the settings service re-reads `entry.fiber.runtime.Config`
+  on every `describe()`, so the assignment is visible without a remount. If schemastery cannot
+  be resolved the plugin runs on its built-in defaults and the row stays hidden — a missing
+  schema costs the settings page, nothing else.
 
 ## 0.1.0 — 2026-12-03
 

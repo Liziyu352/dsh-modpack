@@ -606,6 +606,50 @@ test('vendor: a symlink inside the package is archived, one that escapes is not'
   assert.ok(result.warnings.some((warning) => warning.includes('escape.txt') && warning.includes('outside')))
 })
 
+test('schema: resolves schemastery from the profile, not from beside the sources', async (t) => {
+  // A `link:`-installed plugin is resolved through its REAL path, so a bare
+  // import of schemastery looks beside the sources and their ancestors — never
+  // in the profile that linked it. This test pins the anchor that fixes it.
+  const schema = await import('../lib/schema.js')
+  const fsx = await import('../lib/fsx.js')
+  const root = join(tmpdir(), `modpack-schema-${process.pid}-${Date.now()}`)
+  fsx.ensureDir(join(root, 'node_modules', '@deepseek-ai', 'schemastery'))
+  t.after(() => fsx.removeTree(root))
+
+  // A schemastery stand-in: just enough shape for buildConfig to run.
+  fsx.writeJsonAtomic(join(root, 'node_modules', '@deepseek-ai', 'schemastery', 'package.json'), {
+    name: '@deepseek-ai/schemastery', version: '0.0.0', type: 'module', main: 'index.js',
+    exports: { '.': './index.js' },
+  })
+  fsx.writeAtomic(join(root, 'node_modules', '@deepseek-ai', 'schemastery', 'index.js'), `
+const chain = () => {
+  const self = {}
+  self.default = () => self
+  self.volatile = () => self
+  self.toJSON = () => ({ type: 'object' })
+  return self
+}
+const z = {
+  boolean: () => chain(),
+  number: () => chain(),
+  union: () => chain(),
+  object: (shape) => ({ shape, toJSON: () => ({ type: 'object', dict: shape }) }),
+}
+export default z
+`)
+  const z = await schema.loadSchemastery(root)
+  assert.ok(z !== undefined, 'the profile anchor must find the copy it links')
+  const built = schema.buildConfig(z)
+  assert.ok(typeof built === 'object')
+  // A directory with nothing installed is not a crash: the page simply hides.
+  // It must be a SIBLING of `root`, not a child: createRequire walks up, so a
+  // child would still find root's node_modules.
+  const outside = join(tmpdir(), `modpack-bare-${process.pid}-${Date.now()}`)
+  fsx.ensureDir(outside)
+  t.after(() => fsx.removeTree(outside))
+  assert.equal(await schema.loadSchemastery(outside), undefined)
+})
+
 test('patch: appending to a fresh profile drops the [] placeholder', async () => {
   const { mergePatchText } = await import('../lib/profile-writer.js')
   const { parse } = await import('../lib/yaml.js')
