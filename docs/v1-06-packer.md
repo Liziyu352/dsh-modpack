@@ -1,0 +1,311 @@
+# v1-06 · Packer（打包器）
+
+> 对应 `v1-00` 决策 D5、D10、D13。本文定义 **profile → 整合包** 的完整流程。
+
+## 1. 职责边界
+
+| 做 | 不做 |
+|---|---|
+| 读本机 profile 的 `package.json` / `cordis.patch.yml` | 改动本机 profile 的任何文件（**只读**） |
+| 查 npm registry 算兼容 range | 上传 / push / 发邮件 |
+| 把非 npm 插件打成 tarball | 执行 post-install |
+| 写整合包仓库（唯一允许写的目录） | 写 `$DSH_HOME` 以外的位置（除 packer 工作区） |
+| 生成 `metadata.json` / `plugins.txt` / `cordis-patch/` / `post-install/` | 替用户决定 git 提交信息 |
+
+## 2. 两种模式
+
+用户 m00001 §3.1 明确要求二选一：
+
+### 2.1 Session 模式（推荐，默认）
+
+**触发**：调用 `modpack_pack` 时 `mode` 未指定或 `mode: "session"`。
+
+**流程**：
+
+```
+1. 读 profile → 算出「第三方插件清单」（见 §3）
+2. ctx.userQuestions.ask 询问：
+   "是否新建一个 Session 来生成整合包？"
+   [是，新建 Session]  [否，直接生成文件]
+3. 用户选「是」：
+   3a. 目标工作区 = $DSH_HOME/workspaces/dsh-modpack-packer
+   3b. 若不存在 → 创建；若存在 → 再问一次「使用已有的 dsh-modpack-packer 工作区？」
+   3c. ctx.sessionController.create({ cwd: <工作区绝对路径> })
+   3d. 向新会话注入一条初始消息（见 §2.3）
+   3e. 本次 tool 调用**立即返回** { mode:'session', sessionId, workspace }
+4. 用户选「否」：
+   4a. 走 inline 流程（§2.2）
+```
+
+**为什么新开 Session**：打包要读 npm registry、要判断每个插件需要什么 post-install、要写 README —— 这些都吃 token。放在用户当前会话里会把上下文顶爆。新会话有独立上下文。
+
+### 2.2 Inline 模式
+
+**流程**：
+
+```
+1. 读 profile → 第三方插件清单
+2. 直接生成 plugins.txt / cordis-patch/ / metadata.json
+3. 生成 post-install 模板（只有骨架，内容留给用户/LLM 后补）
+4. 返回 { mode:'inline', root, files:[...], warnings:[...] }
+```
+
+优点：不弹窗、不建会话、一次调用完事。缺点：post-install 只有空骨架。
+
+**决策 D10**：inline 模式下**不**弹编辑器 UI（v1 不做 client 插件），而是把文件写到磁盘并**返回每个文件的绝对路径 + 前 40 行预览**。用户用自己习惯的编辑器改。
+
+### 2.3 Session 模式注入的初始消息
+
+注入的不只是"清单"，还有**指令**，让新会话里的 LLM 知道该怎么干：
+
+```text
+你要为一个 DeepSeek Harness profile 生成「整合包」。
+
+整合包根目录：<root>
+DSH 版本：0.2.3-alpha.2
+
+已安装的第三方插件（共 N 个）：
+  - dsh-mnemon@0.5.56
+  - dsh-global-todo-connector@link:/home/liziyu352/...
+  - dsh-context-fold@git+https://...#7afc...
+  ...
+
+请按顺序：
+1. 调用 modpack_inspect_plugins 拿到每个插件的信息（不要自己逐个读文件）
+2. 调用 modpack_pack_plugins_txt 生成 plugins.txt
+3. 调用 modpack_pack_configs 生成 cordis-patch/
+4. 调用 modpack_pack_metadata 生成 metadata.json
+5. 阅读 plugins.txt，判断是否还需要插件之外的东西（本地服务、MCP server、
+   模型权重），若有则调用 modpack_write_post_install 写脚本
+6. 最后调用 modpack_finalize 自查
+
+注意：
+- 对所有插件的 cordis-patch 采取「非必要不读」策略：先用 modpack_summarize_configs
+  拿到体积和条目数，只有需要判断内容时才读单个文件。
+- 不要执行任何 post-install 脚本。
+- 不要 git commit / push。
+```
+
+**这段文本由 packer 生成**，把"当前 profile 的实际数据"填进去。**不调用** `ctx.sessions.create` 之外的东西 —— 会话里的 LLM 自己会调 tool。
+
+### 2.4 为什么由 JS 生成清单而不是让 LLM 读
+
+用户 m00001 §3.1：「这一步由 JS 脚本进行，不要让 LLM 全读一遍，不然 token 消耗量极大」。
+
+本机的 profile 有 28 个依赖、34 个 bundle、27KB patch。全读 = 几万 token。而"读 package.json 的两段、读每个 patch 文件的 YAML"是**确定性工作**，JS 做又快又准。
+
+所以：**JS 做数据提取，LLM 只做判断**（"这个插件还需要什么"、"README 怎么写"）。
+
+## 3. 第三方插件的判定
+
+从 profile 的 `package.json` 读：
+
+```js
+const manifest = JSON.parse(readFile(join(profileDir, 'package.json')))
+const deps = manifest.dependencies ?? {}          // name -> spec
+const bundles = manifest.dsh?.profile?.bundles ?? []  // 有序的 bundle 名单
+```
+
+### 3.1 排除规则
+
+从 `bundles` 里排除：
+
+1. `@deepseek-ai/dsh-base`（基础 bundle，用户明确说排除）
+2. `@deepseek-ai/dsh-web-app`（web 外壳，用户明确说排除）
+
+**只排除这两个**。用户特意强调「没错，experimental plugin 也算」—— 所以 `@deepseek-ai/dsh-experimental-terminal-bundle`、`@deepseek-ai/dsh-deepseek-chat-import` **要保留**。
+
+### 3.2 为什么用 `bundles` 而不是 `dependencies`
+
+`dependencies` 里可能有**不是 bundle** 的包（被某个 bundle 依赖的普通库）。`bundles` 是 DSH 真正会加载的插件名单。
+
+**但**：`bundles` 里的包可能在 `dependencies` 里没有（例如 `@deepseek-ai/*` 由 installation 提供，不在 profile 的 deps 里）。所以：
+
+```js
+for (const name of bundles) {
+  if (EXCLUDED.has(name)) continue
+  const spec = deps[name] ?? resolveInstallationSpec(name)   // 后者给 installation 版本
+  ...
+}
+```
+
+`resolveInstallationSpec` 的做法：在 DSH installation 的 `node_modules/<name>/package.json` 读 `version`。
+
+### 3.3 已禁用但仍在 `bundles` 里的
+
+照常导出（`v1-02 §5`），配置层带 `disabled: true`。
+
+## 4. 非 npm 插件的处理（决策 D5）
+
+判据：`deps[name]` 的形态
+
+| spec 形态 | 判定 | 处理 |
+|---|---|---|
+| `1.2.3` / `^1.2.3` / `latest` / `latest` 之类 | registry | 查 registry 算 range |
+| `link:/abs/path` 或 `file:/abs/path` | 本地目录 | **打包成 tarball** |
+| `git+https://...` / `github:user/repo` | git | **保留 URL**（默认） |
+| `https://.../x.tgz` | 远程 tarball | 原样保留 URL |
+
+### 4.1 本地目录 → tarball
+
+```
+源目录：/home/liziyu352/dsh-global-todo-connector
+      ↓
+排除：node_modules/  .git/  *.log  .dsh-modpack-tmp/
+      ↓
+tar -czf vendor/dsh-global-todo-connector-0.9.0.tar.gz \
+    --exclude=node_modules --exclude=.git --transform 's,^,package/,' -C <源目录> .
+      ↓
+plugins.txt 写：./vendor/dsh-global-todo-connector-0.9.0.tar.gz  # 0.9.0
+```
+
+**关键点**：
+- `--transform 's,^,package/,'` 让 tarball 内有一个顶层 `package/` 目录，这是 npm tarball 的规范形态，`pnpm add ./x.tar.gz` 认。
+- 版本从源目录的 `package.json` 读。
+- 若源目录没有 `package.json` → `abort('not-a-package')`。
+- 若源目录有 `prepare` / `prepack` 脚本 → **warn**，因为它们没跑过，tarball 里可能是未构建的源码。
+
+### 4.2 为什么 git 源默认保留 URL
+
+- git 源**公开可获取**，tarball 反而让整合包变大且**不可审计**（二进制 blob）。
+- commit 锚点定死了内容，等价于 lockfile。
+- 若仓库将来被删，tarball 也救不了（用户仍要更新），所以"自包含"是伪需求。
+
+`--vendor-git` 开关存在，给"git 源可能是私有仓库、使用者未必有权限"的场景。
+
+### 4.3 私有 git 仓库
+
+若 `git ls-remote` 失败（需要认证），packer **必须**：
+
+1. 不静默降级；
+2. `warn`："`<pkg>` 的 git 源无法匿名访问，使用者需要自己的凭据；建议改用 `--vendor-git` 或改用手写 post-install 引导"。
+
+## 5. 配置导出
+
+见 `v1-03`。packer 的职责是：
+
+1. 读 `<profile>/cordis.patch.yml`；
+2. 解析成 entries（保留每条的**原始行区间**，用于后续可能的文本替换）；
+3. 对每个 entry，找它的 `name` 对应的 bundle：
+   - 找到 → 写到 `cordis-patch/<safeName>.yml`
+   - 找不到 → 写到 `cordis-patch/_profile.yml`
+4. 脱敏（`v1-03 §5`）；
+5. 序列化 + 头注释。
+
+### 5.1 脱敏在序列化前还是后
+
+**序列化前**，在 JS 对象上做。理由：序列化后是文本，正则匹配容易误伤（比如一个字符串值里含 `"password:"`）。
+
+## 6. 打 tarball 的实现（零依赖）
+
+Node 22+ 有 `zlib`，`tar` 格式本身很简单。最小实现：
+
+```js
+// lib/tar.js —— 约 150 行
+// 只支持：写入普通文件、目录；POSIX ustar 头；不写符号链接（改为 warn）
+export async function createTarGz(srcDir, outPath, { prefix = 'package/', exclude = [] })
+```
+
+**为什么不用 `tar` 命令**：Windows 上不一定有；跨平台一致性；不需要外部进程。
+
+**为什么不用 `tar-stream` / `tar` npm 包**：决策 D1，零依赖。
+
+**代价**：要自己处理 ustar header 的 checksum、长文件名（`prefix` 字段或 PAX 扩展）。**v1 限制**：文件名超过 100 字符时**报错**（`path-too-long`），让用户改名。绝大多数 npm 包不会踩到。
+
+### 6.1 读取 tarball（installer 用）
+
+installer **不需要解包**——它把 tarball 路径直接喂给 `installBundle`，由 pnpm 解。所以只需要写，不需要读。
+
+## 7. 生成的产物一览
+
+一次 `mode: "inline"` 的打包产出：
+
+| 文件 | 来源 |
+|---|---|
+| `metadata.json` | §3 + `v1-05` |
+| `plugins.txt` | §3 + §4 + `v1-02` |
+| `cordis-patch/*.yml` | §5 |
+| `post-install/install-<platform>.<ext>` | 模板（§8） |
+| `vendor/*.tar.gz` | §4.1 |
+| `README.md` | 模板（§9） |
+| `.gitignore` | 模板 |
+| `LICENSE` | **不生成** —— 许可证是作者的法律选择，不能替 |
+
+## 8. post-install 模板生成
+
+即使没有可推测的内容，**也生成一份**骨架，因为：
+
+- 用户往往事后才想起"我还需要装 X"；
+- 骨架里有正确的 shebang、变量、注释格式，省得他查文档。
+
+内容只包含 §6 的模板 + `# TODO: 在这里写实际步骤`。**不编造步骤**。
+
+若 `platforms` 有多个，为每个平台各生成一份？**不**。只生成**当前平台**的一份，其余留给用户/LLM。理由：不知道别的平台要装什么，编造会导致使用者踩坑。
+
+## 9. README 模板
+
+```markdown
+# <displayName>
+
+<description>
+
+- **DSH 版本**：`<dsh.version>`（打包于 `<dsh.built>`）
+- **平台**：<platforms 逗号分隔>
+- **插件数**：<counts.plugins>
+
+## 安装
+
+```bash
+dsh plugin add <repo>        # 或
+```
+
+在 DSH 里让 LLM 调用：
+```
+modpack_install root=<本地路径>
+```
+
+## 插件清单
+
+见 `plugins.txt`。
+
+## 需要手动补的配置
+
+以下配置项在打包时被脱敏，需要你自己填：
+
+- `<pkg>` → `config.xxx.secretKey`
+
+## 安装后步骤
+
+见 `post-install/`。
+
+## 许可证
+
+<license or "未声明">
+```
+
+## 10. 失败与中断
+
+| 情况 | 行为 |
+|---|---|
+| 目标目录非空且不含 `metadata.json` | `abort('not-empty')` —— 不覆盖别人的仓库 |
+| 目标目录含 `metadata.json` 且 `name` 不同 | `abort('name-mismatch')` |
+| 目标目录含 `metadata.json` 且 `name` 相同 | **覆盖**（这是重新打包），但先备份到 `.dsh-modpack-tmp/backup-<ts>/` |
+| 打包中被打断 | 就地留下半成品 + `.dsh-modpack-tmp/`；**不自动清理**（用户可能想救） |
+| npm registry 不可达 | 该插件 range 退化为 `^<exact>` + `warn`；不 abort |
+
+## 11. Packer 的 tool 清单
+
+拆分（而不是一个大 tool），让 LLM 能分步、能重试：
+
+| tool | 作用 |
+|---|---|
+| `modpack_pack` | 入口：建目录、算清单、决定模式（session/inline） |
+| `modpack_inspect_plugins` | 查每个插件的 registry 信息、算 range（**批量，不逐个读文件**） |
+| `modpack_pack_plugins_txt` | 写 `plugins.txt` |
+| `modpack_pack_configs` | 写 `cordis-patch/`（含脱敏） |
+| `modpack_summarize_configs` | 只返回"每个文件多少行、几个 entry、脱敏了几个键"，**不返回内容** |
+| `modpack_pack_metadata` | 写 `metadata.json` |
+| `modpack_write_post_install` | 写 post-install 脚本 |
+| `modpack_finalize` | 自查：跑 `v1-01 §7` 的 V1–V7 |
+
+详见表驱动见 `v1-08`。

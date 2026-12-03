@@ -1,0 +1,51 @@
+# Changelog
+
+## 0.1.0 — 2026-12-03
+
+First release.
+
+### Packing
+
+- `modpack_pack` turns the running profile into a modpack repository: `metadata.json`, `plugins.txt`,
+  `cordis-patch/`, `vendor/`, README and `.gitignore`.
+- Third-party bundles are collected from both `dependencies` and `dsh.profile.bundles`; the two
+  `@deepseek-ai/` bundles DSH itself provides (`dsh-base`, `dsh-web-app`) are excluded, and the
+  experimental bundles are kept (deleting a pack's terminal bundle does not reproduce that profile).
+- Config fragments are attributed to the bundle that **declares** each entry, resolved by reading every
+  bundle patch (`dsh.bundle.patch` may be a list). Entries no bundle declares go to `_profile.yml`.
+- Only entries the profile actually overrides are exported — never a bundle's defaults merged in, which
+  would freeze one plugin version's defaults into the pack.
+- Secrets are blanked to `""` by default, by key name and by value shape, and listed in the file header.
+- `git+…` dependencies keep their URL (the commit is the lock); `--vendor-git` archives them instead.
+- `file:`/`link:` dependencies are archived into `vendor/` and rewritten to relative tarball specs.
+
+### Installing
+
+- `modpack_inspect`, `modpack_plan_install`, `modpack_install`, `modpack_uninstall`.
+- Installs into the running profile go through `ctx.pluginManager`; installs into another profile run
+  `pnpm` in that directory, because the plugin manager is structurally bound to the profile DSH
+  started with.
+- Every install snapshots `package.json`, `pnpm-lock.yaml`, `cordis.patch.yml` and
+  `dsh.profile-compatibility.json` first, and restores them on failure.
+- A partially built or version-incompatible pack is refused at plan time, before any write.
+- `modpack_init_profile` creates a profile directory that does not exist yet.
+
+### Configuration
+
+- Settings → General → Modpack: vendor-git, redaction mode, save-exact, post-install permission,
+  snapshot retention. Changes apply to the next tool call without a restart.
+- A read-only preview endpoint (`/api/dsh-modpack/preview`) shows what the current profile would pack.
+
+### Skill
+
+- `dsh-modpack` skill registered through `ctx.skills.register()`, so it appears wherever skills are
+  read from in the running installation.
+
+### Known limits
+
+- The YAML reader covers what profile patches contain: mappings, sequences, plain/quoted/folded/literal
+  scalars, flow collections, comments and `!!js` expressions. Anchors, aliases and other tags raise
+  rather than guessing, and a file containing them is reported instead of silently half-read.
+- The tar writer emits ustar and refuses a path that cannot be split across `name`/`prefix` rather than
+  writing a truncated one.
+- v1 has no in-editor UI for a pack; the tools write files and report paths.

@@ -1,0 +1,648 @@
+/**
+ * Test runner.
+ *
+ * One file, no dependencies, no fixtures beyond what the modules themselves can
+ * build (docs/v1-09 §6). It runs against `node:test`, so `node --test` and plain
+ * `node test/run.mjs` both work.
+ *
+ * The rule this suite is built around: every test states a fact that would be a
+ * BUG if it stopped being true. A test that only restates the implementation
+ * ("parse() calls split()") is worse than no test, because it will happily pass
+ * after the behaviour changes.
+ *
+ * The one thing it deliberately does NOT do is touch a real profile. Packing is
+ * exercised against a profile-shaped fixture built in a temp directory, and
+ * installing is exercised only up to the read-only plan stage (docs/v1-09 §5,
+ * note on step 13: writing to a profile needs a real one, and that is a manual
+ * step, not a unit test).
+ */
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { test } from 'node:test'
+
+import * as semver from '../lib/semver.js'
+import * as yaml from '../lib/yaml.js'
+import * as pluginsTxt from '../lib/plugins-txt.js'
+import * as redact from '../lib/redact.js'
+import * as tar from '../lib/tar.js'
+import * as fsx from '../lib/fsx.js'
+import * as profile from '../lib/profile.js'
+import * as configMerge from '../lib/config-merge.js'
+import * as defaults from '../lib/defaults.js'
+import * as errors from '../lib/errors.js'
+import { planPlugins, buildMetadata, dshRangeOf, platformOf } from '../lib/packer.js'
+
+/** A scratch directory that is removed even when a test throws. */
+function scratch(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-modpack-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+// ---------------------------------------------------------------- semver ----
+
+test('semver: prerelease ranges and the exact upper bound DSH needs', () => {
+  // The DSH runtime ships prereleases (0.2.3-alpha.2), so a range that excludes
+  // prereleases would reject the very version it is meant to describe.
+  assert.equal(semver.satisfies('0.2.3-alpha.2', '>=0.2.3-0 <0.3.0', { includePrerelease: true }), true)
+  // `0.3.0-alpha.1` is BELOW `<0.3.0` under SemVer §11.4 (a prerelease
+  // precedes its release), so it is inside the range. node-semver agrees; the
+  // range still keeps the next minor's releases out, which is the point.
+  assert.equal(semver.satisfies('0.3.0-alpha.1', '>=0.2.3-0 <0.3.0', { includePrerelease: true }), true)
+  assert.equal(semver.satisfies('0.3.0', '>=0.2.3-0 <0.3.0', { includePrerelease: true }), false)
+  assert.equal(semver.satisfies('0.2.9', '>=0.2.3-0 <0.3.0'), true)
+  // Without the flag a prerelease only matches when the range names a
+  // prerelease of the SAME core — `0.2.3-0` covers `0.2.3-alpha.2`, but
+  // `0.2.4-alpha.2` falls outside because no comparator mentions 0.2.4.
+  assert.equal(semver.satisfies('0.2.3-alpha.2', '>=0.2.3-0 <0.3.0'), true)
+  assert.equal(semver.satisfies('0.2.4-alpha.2', '>=0.2.3-0 <0.3.0'), false)
+  // The packer must pass the flag, otherwise a future 0.2.4-alpha build of DSH
+  // would be refused by the very range written to admit it.
+  assert.equal(semver.satisfies('0.2.4-alpha.2', '>=0.2.3-0 <0.3.0', { includePrerelease: true }), true)
+})
+
+test('semver: caret and tilde behave like npm', () => {
+  assert.equal(semver.satisfies('1.9.9', '^1.2.3'), true)
+  assert.equal(semver.satisfies('2.0.0', '^1.2.3'), false)
+  // ^0.x is NOT ^1.x: a 0.x minor bump is a breaking change by convention.
+  assert.equal(semver.satisfies('0.5.0', '^0.4.1'), false)
+  assert.equal(semver.satisfies('0.4.9', '^0.4.1'), true)
+  assert.equal(semver.satisfies('1.2.9', '~1.2.3'), true)
+  assert.equal(semver.satisfies('1.3.0', '~1.2.3'), false)
+})
+
+test('semver: an unsupported range is reported, not silently treated as no-match', () => {
+  // The distinction matters: "does not match" is a decision, "cannot tell" is a
+  // reason to warn the user. Collapsing them would hide a pack that cannot work.
+  // The return value names WHICH alternative could not be read, so a caller can
+  // quote it back to the user instead of saying "bad range" about a good one.
+  assert.equal(semver.unsupportedRange('1.2.x'), '1.2.x')
+  assert.equal(semver.unsupportedRange('1.2.3 - 2.0.0'), '1.2.3 - 2.0.0')
+  assert.equal(semver.unsupportedRange('^1.2.3'), null)
+  assert.equal(semver.unsupportedRange('>=1.0.0 <2.0.0'), null)
+  // `||` is supported, and one bad branch still poisons the whole range.
+  assert.equal(semver.unsupportedRange('^1.2.3 || 2.x'), '2.x')
+})
+
+test('semver: rangeFromVersions keeps a single version exact and widens only when it must', () => {
+  assert.equal(semver.rangeFromVersions(['1.4.2'], () => true), '1.4.2')
+  // Everything compatible: one caret covers it.
+  assert.equal(semver.rangeFromVersions(['1.4.2', '1.9.0'], () => true), '^1.4.2')
+  // A major straddle cannot be spelled with a caret without over-promising.
+  assert.equal(semver.rangeFromVersions(['1.4.2', '2.1.0'], () => true), '>=1.4.2 <3.0.0')
+})
+
+test('semver: compare orders prereleases below their release', () => {
+  assert.equal(semver.compare('1.0.0-alpha.1', '1.0.0'), -1)
+  assert.equal(semver.compare('1.0.0-alpha.1', '1.0.0-alpha.2'), -1)
+  assert.equal(semver.compare('1.0.0', '1.0.0'), 0)
+})
+
+// ------------------------------------------------------------------ yaml ----
+
+test('yaml: a key containing a colon is a key, not the end of an entry', () => {
+  // Real keys look like `include:mnemon-strategy-auto-capture:`. Splitting on the
+  // first colon loses everything after it; splitting on the last colon loses the
+  // next entry. The colon that ends a key is the first one followed by a space
+  // or end-of-line — this is the bug that made an 884-line patch parse as 9
+  // entries instead of 20.
+  const text = ['- id: include:thing:', '  config:', '    a: 1', '- id: second'].join('\n')
+  const parsed = yaml.parse(text)
+  assert.equal(parsed.length, 2)
+  assert.equal(parsed[0].id, 'include:thing:')
+  assert.deepEqual(parsed[0].config, { a: 1 })
+  assert.equal(parsed[1].id, 'second')
+})
+
+test('yaml: an unsupported construct throws instead of being guessed at', () => {
+  // A wrong guess here corrupts the user's configuration file on the next write.
+  assert.throws(() => yaml.parse('a: &anchor 1\n'), yaml.YamlUnsupported)
+  assert.throws(() => yaml.parse('a: *alias\n'), yaml.YamlUnsupported)
+  assert.throws(() => yaml.parse('a: !!str 1\n'), yaml.YamlUnsupported)
+})
+
+test('yaml: block scalars are read, because whole bundle layers use them', () => {
+  // A parser that refuses these skips the layer silently, and a skipped layer is
+  // an entire bundle's worth of entries missing from config attribution.
+  assert.deepEqual(yaml.parse('a: |\n  one\n  two\n'), { a: 'one\ntwo\n' })
+  assert.deepEqual(yaml.parse('a: |-\n  one\n  two\n'), { a: 'one\ntwo' })
+  assert.deepEqual(yaml.parse('a: >\n  one\n  two\n'), { a: 'one two\n' })
+  // An expression folded across lines is the shape dsh-mnemon ships.
+  const folded = yaml.parse('a: !!js >-\n  (() => {\n    return 1\n  })()\n')
+  assert.ok(folded.a instanceof yaml.JsExpression)
+  assert.equal(folded.a.expression, '(() => {\n  return 1\n})()')
+  // And it survives a round trip as the tag, not as a quoted string.
+  assert.equal(yaml.scalarToYaml(folded.a), '!!js (() => {\n  return 1\n})()')
+})
+
+test('yaml: serialize then parse round-trips the value', () => {
+  const value = [
+    { id: 'a', config: { list: [1, 2], nested: { yes: true, nothing: null }, text: 'has # hash' } },
+    { id: 'b', disabled: true },
+  ]
+  const text = yaml.serialize(value)
+  assert.deepEqual(yaml.parse(text), value)
+})
+
+test('yaml: locateEntries reports the line span of each entry', () => {
+  const text = ['# header', '- id: a', '  config:', '    x: 1', '', '- id: b'].join('\n')
+  const located = yaml.locateEntries(text)
+  assert.deepEqual(located.map((row) => row.id), ['a', 'b'])
+  assert.equal(located[0].startLine, 1)
+  assert.equal(located[0].endLine, 4)
+})
+
+// ------------------------------------------------------------ plugins.txt ----
+
+test('plugins.txt: a git commit fragment is not a version pin', () => {
+  // `git+ssh://git@host/repo.git#abc1234` — the `#` belongs to the spec. Treating
+  // it as the pin separator would turn the commit into a version string.
+  const spec = 'git+ssh://git@github.com/x/y.git#abc1234'
+  const parsed = pluginsTxt.parseLine(`${spec}  # 1.2.3`, 1)
+  assert.equal(parsed.spec, spec)
+  assert.equal(parsed.pin, '1.2.3')
+
+  const bare = pluginsTxt.parseLine(spec, 1)
+  assert.equal(bare.spec, spec)
+  assert.equal(bare.pin, undefined)
+})
+
+test('plugins.txt: spec shapes are classified in an order that cannot mislead', () => {
+  // A tarball URL must not be read as a git URL, and a path must win over both.
+  assert.equal(pluginsTxt.classifySpec('./vendor/x-1.0.0.tar.gz'), 'path')
+  assert.equal(pluginsTxt.classifySpec('https://example.com/x.tgz'), 'tarball')
+  assert.equal(pluginsTxt.classifySpec('git+https://github.com/a/b.git'), 'git')
+  assert.equal(pluginsTxt.classifySpec('git@github.com:a/b.git'), 'git')
+  assert.equal(pluginsTxt.classifySpec('@scope/name@^1.2.0'), 'registry')
+  assert.equal(pluginsTxt.classifySpec('name'), 'registry')
+})
+
+test('plugins.txt: a scoped package with a range containing spaces survives', () => {
+  // DSH's own bundle ranges look like `>=0.2.3-0 <0.3.0` — a space inside a spec.
+  const parsed = pluginsTxt.parseLine('@scope/name@>=0.2.3-0 <0.3.0', 1)
+  assert.equal(parsed.spec, '@scope/name@>=0.2.3-0 <0.3.0')
+  assert.equal(pluginsTxt.packageNameOf(parsed.spec), '@scope/name')
+})
+
+test('plugins.txt: serialize is a fixed point', () => {
+  const rows = [{ spec: '@a/b@^1.0.0', pin: '1.2.3' }, { spec: 'c', pin: undefined }]
+  const text = pluginsTxt.serialize(rows)
+  assert.deepEqual(pluginsTxt.parse(text).plugins.map((row) => [row.spec, row.pin]), [
+    ['@a/b@^1.0.0', '1.2.3'],
+    ['c', undefined],
+  ])
+})
+
+// ---------------------------------------------------------------- redact ----
+
+test('redact: secret-looking keys are blanked, lookalikes are not', () => {
+  // `monkey` ends in "key" and is not a secret. Getting this wrong either leaks a
+  // password or silently destroys a configuration field.
+  assert.equal(redact.isSecretKey('password'), true)
+  assert.equal(redact.isSecretKey('hub.token'), true)
+  assert.equal(redact.isSecretKey('apiKey'), true)
+  assert.equal(redact.isSecretKey('monkey'), false)
+  assert.equal(redact.isSecretKey('keys'), false)
+  assert.equal(redact.isSecretKey('keywords'), false)
+  assert.equal(redact.isSecretKey('publicKey'), false)
+  assert.equal(redact.isSecretKey('timeoutMs'), false)
+})
+
+test('redact: blanking keeps the shape so a config stays loadable', () => {
+  // A string replaced by an object, or a missing key, would break the plugin that
+  // reads this configuration. An empty string is the "not configured" value every
+  // plugin already handles.
+  const input = { password: 'hunter2', hub: { token: 'abc', url: 'http://x' }, list: [1, 2] }
+  const result = redact.redactValue(input)
+  assert.deepEqual(result.value, { password: '', hub: { token: '', url: 'http://x' }, list: [1, 2] })
+  assert.deepEqual(result.redacted.sort(), ['hub.token', 'password'])
+})
+
+test('redact: a secret value under an innocent key is still caught', () => {
+  assert.equal(redact.looksSecret('ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), true)
+  assert.equal(redact.looksSecret('sk-live-abcdefghijklmnop'), true)
+  assert.equal(redact.looksSecret('hello world'), false)
+})
+
+test('redact: none mode writes everything, including credentials', () => {
+  // This mode exists for private packs. Its whole point is to NOT strip.
+  const result = redact.redactValue({ password: 'x' }, { redactSecrets: false })
+  assert.deepEqual(result.value, { password: 'x' })
+  assert.deepEqual(result.redacted, [])
+})
+
+// ------------------------------------------------------------------- tar ----
+
+test('tar: a long path is split across name and prefix, not truncated', () => {
+  // ustar has 100 bytes of name and 155 of prefix. Truncating would write a file
+  // under the wrong name; refusing would make modpacks of deep trees impossible.
+  const deep = `package/${'a'.repeat(60)}/${'b'.repeat(60)}/file.js`
+  assert.ok(deep.length > 100)
+  const buffer = tar.createTar([{ path: deep, content: 'hello' }])
+  const read = tar.readTar(buffer)
+  assert.equal(read.entries.length, 1)
+  assert.equal(read.entries[0].path, deep)
+  assert.equal(read.entries[0].content.toString(), 'hello')
+})
+
+test('tar: an entry whose path cannot fit is refused rather than written wrong', () => {
+  // 300 bytes with a single slash: name would be 299 (>100) and prefix 0, and
+  // there is no other split point, so no ustar header can hold it.
+  const impossible = `${'q'.repeat(299)}/x`
+  assert.throws(() => tar.createTar([{ path: impossible, content: '' }]), /too long for ustar/)
+})
+
+test('tar: readTar refuses entry types it cannot represent', () => {
+  // Silently skipping a symlink would silently produce an incomplete archive.
+  const buffer = tar.createTar([{ path: 'a', content: 'x' }])
+  buffer[156] = '2'.charCodeAt(0) // '2' = symlink
+  // Fix the checksum so the refusal is about the type, not a corrupt header.
+  const header = buffer.subarray(0, 512)
+  for (let index = 148; index < 156; index += 1) header[index] = 0x20
+  let sum = 0
+  for (const byte of header) sum += byte
+  const octal = sum.toString(8).padStart(6, '0')
+  for (let index = 0; index < 6; index += 1) header[148 + index] = octal.charCodeAt(index)
+  header[154] = 0
+  header[155] = 0x20
+  assert.throws(() => tar.readTar(buffer))
+})
+
+// ------------------------------------------------------------------ fsx ----
+
+test('fsx: an atomic write replaces the file and leaves no temp behind', (t) => {
+  const dir = scratch(t)
+  const file = join(dir, 'x.json')
+  fsx.writeAtomic(file, 'one')
+  fsx.writeAtomic(file, 'two')
+  assert.equal(readFileSync(file, 'utf8'), 'two')
+  assert.deepEqual(fsx.listFiles(dir).map((entry) => entry.path), ['x.json'])
+})
+
+test('fsx: isInside rejects a sibling that merely shares a prefix', () => {
+  // Path checks written with startsWith pass `/a/eve` for root `/a/ev` — the
+  // classic traversal bug.
+  assert.equal(fsx.isInside('/a/ev', '/a/ev/b'), true)
+  assert.equal(fsx.isInside('/a/ev', '/a/eve'), false)
+})
+
+test('fsx: slugify produces an identifier, not a filename with spaces', () => {
+  assert.equal(fsx.slugify('My Pack v1.2'), 'my-pack-v1.2')
+  assert.equal(fsx.slugify('  '), 'modpack')
+  assert.equal(fsx.slugify('  ', 'untitled'), 'untitled')
+})
+
+// --------------------------------------------------------------- profile ----
+
+/** A minimal profile: a manifest and a patch file, shaped like a real one. */
+function makeProfile(t, dependencies, patch) {
+  const dir = join(scratch(t), 'profile')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({
+    name: 'test-profile',
+    dependencies,
+    dsh: { profile: { bundles: Object.keys(dependencies) } },
+  }, null, 2))
+  // A real profile always has the package installed; without it the packer
+  // cannot read a version and (correctly) refuses to include the plugin.
+  for (const [name, spec] of Object.entries(dependencies)) {
+    const installed = join(dir, 'node_modules', name)
+    mkdirSync(installed, { recursive: true })
+    const literal = /^\d+\.\d+\.\d+$/.exec(String(spec))?.[0]
+    writeFileSync(join(installed, 'package.json'), JSON.stringify({
+      name,
+      version: literal ?? '1.0.0',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+    }, null, 2))
+  }
+  if (patch !== undefined) writeFileSync(join(dir, 'cordis.patch.yml'), patch)
+  return dir
+}
+
+test('profile: DSH-provided bundles are separated from user dependencies', (t) => {
+  const dir = makeProfile(t, {
+    '@deepseek-ai/dsh-base': '^0.2.3',
+    '@deepseek-ai/dsh-web-app': '^0.2.3',
+    'dsh-mine': '^1.0.0',
+  })
+  const listed = profile.listUserPackages(dir)
+  assert.deepEqual(listed.plugins.map((row) => row.name), ['dsh-mine'])
+  assert.deepEqual(listed.builtinBundles.map((row) => row.name).sort(), [
+    '@deepseek-ai/dsh-base',
+    '@deepseek-ai/dsh-web-app',
+  ])
+})
+
+test('profile: dependency shapes are told apart without guessing', () => {
+  assert.equal(profile.classifyDependency('^1.0.0').kind, 'registry')
+  assert.equal(profile.classifyDependency('git+https://github.com/a/b.git#abc').kind, 'git')
+  assert.equal(profile.classifyDependency('link:/home/x/y').kind, 'link')
+  assert.equal(profile.classifyDependency('file:./x-1.0.0.tgz').kind, 'file')
+})
+
+// ---------------------------------------------------------- config-merge ----
+
+test('config-merge: a profile entry replaces the bundle config wholesale', () => {
+  // This mirrors how DSH composes patches: `config` is replaced, not deep-merged.
+  // A deep merge would resurrect defaults the profile deliberately cleared.
+  const bundle = { storePath: '', hub: { url: '', token: '', timeoutMs: 8000 }, tools: true }
+  const profileConfig = { hub: { url: 'http://x', token: 't' }, tools: false }
+  // Two different questions, two different functions:
+  //  - effectiveEntries: what DSH will actually RUN (config replaced wholesale)
+  //  - deepMergeForDisplay: what a human expects to SEE (defaults filled in)
+  const layers = [{ source: 'bundle', entries: [{ id: 'x', config: bundle }] },
+    { source: 'profile', entries: [{ id: 'x', config: profileConfig }] }]
+  const effective = configMerge.effectiveEntries(layers).get('x')
+  assert.deepEqual(effective.config, { hub: { url: 'http://x', token: 't' }, tools: false })
+  assert.equal(effective.config.hub.timeoutMs, undefined)
+  assert.deepEqual(effective.sources, ['bundle', 'profile'])
+
+  // The display view fills the default in, which is exactly why it must never
+  // be used to build an export.
+  const displayed = configMerge.deepMergeForDisplay(bundle, profileConfig)
+  assert.equal(displayed.hub.timeoutMs, 8000)
+  assert.equal(displayed.hub.url, 'http://x')
+})
+
+test('config-merge: both entry shapes in a patch are found', () => {
+  const text = [
+    '- id: direct',
+    '  config:',
+    '    a: 1',
+    '- insert:',
+    '    - id: nested',
+    '      name: some-package',
+  ].join('\n')
+  const rows = configMerge.entriesOfPatchText(text, 'x.yml')
+  assert.deepEqual(rows.map((row) => row.id), ['direct', 'nested'])
+  assert.equal(rows[1].name, 'some-package')
+})
+
+test('config-merge: a missing variable is reported, not silently emptied', () => {
+  const result = configMerge.substituteVariables({ url: '${have}', token: '${missing}' }, { have: 'v' })
+  assert.equal(result.value.url, 'v')
+  assert.equal(result.value.token, '${missing}')
+  assert.deepEqual(result.missing, ['missing'])
+})
+
+// --------------------------------------------------------- packer (pure) ----
+
+test('packer: the compiled DSH version becomes a range that admits its prereleases', () => {
+  assert.equal(dshRangeOf('0.2.3-alpha.2'), '>=0.2.3-0 <0.3.0')
+  assert.equal(dshRangeOf('0.2.3'), '>=0.2.3 <0.3.0')
+  // A major version must not produce an upper bound of 1.0.0 for 0.x.
+  assert.equal(dshRangeOf('1.4.0'), '>=1.4.0 <2.0.0')
+})
+
+test('packer: platforms use the words the packer writes, not Node\'s internal names', () => {
+  // `win32` is a Node internal. A pack that says `win32` would never match the
+  // `windows` a human writes in metadata, so the vocabulary is translated once.
+  assert.equal(platformOf('win32', 'x64'), 'windows-x64')
+  assert.equal(platformOf('linux', 'arm64'), 'linux-arm64')
+  assert.equal(platformOf('darwin', 'arm64'), 'darwin-arm64')
+})
+
+test('packer: metadata carries what a reader needs and nothing private', (t) => {
+  const metadata = buildMetadata({
+    name: 'test-pack',
+    author: 'Tester',
+    description: 'a pack',
+    dshVersion: '0.2.3-alpha.2',
+    platforms: ['linux-x64'],
+  })
+  assert.equal(metadata.schemaVersion, 1)
+  assert.equal(metadata.name, 'test-pack')
+  assert.equal(metadata.author, 'Tester')
+  assert.equal(metadata.dsh.version, '>=0.2.3-0 <0.3.0')
+  assert.deepEqual(metadata.platforms, ['linux-x64'])
+  // An absolute path or an email in metadata would leak the packer's machine.
+  const text = JSON.stringify(metadata)
+  assert.equal(text.includes(process.env.HOME ?? '/home/'), false)
+  assert.equal(text.includes('@'), false)
+})
+
+test('packer: planning skips the bundles DSH itself provides', (t) => {
+  const dir = makeProfile(t, {
+    '@deepseek-ai/dsh-base': '^0.2.3',
+    '@deepseek-ai/dsh-web-app': '^0.2.3',
+    'dsh-mine': '^1.0.0',
+    'dsh-git': 'git+https://github.com/a/b.git#abc',
+  }, ['- id: mine', '  config:', '    a: 1'].join('\n'))
+  const plan = planPlugins(dir, {})
+  assert.deepEqual(plan.entries.map((row) => row.name).sort(), ['dsh-git', 'dsh-mine'])
+  assert.equal(plan.skipped.length, 2)
+  const shapes = plan.entries.reduce((acc, row) => {
+    acc[row.shape] = (acc[row.shape] ?? 0) + 1
+    return acc
+  }, {})
+  assert.deepEqual(shapes, { git: 1, registry: 1 })
+})
+
+// --------------------------------------------------------------- defaults ----
+
+test('defaults: git plugins keep their URL unless someone opts in', () => {
+  // Decision Q1. A tarball of a git plugin hides the provenance that makes a pack
+  // reviewable, and the commit already fixes the content.
+  assert.equal(defaults.DEFAULTS.vendorGit, false)
+  assert.equal(defaults.DEFAULTS.saveExact, false)
+  assert.equal(defaults.DEFAULTS.redact, 'auto')
+})
+
+test('defaults: a volatile reference is unwrapped to a plain value', () => {
+  const config = { saveExact: { get: () => true }, redact: 'all' }
+  const resolved = defaults.resolveConfig(config)
+  assert.equal(resolved.saveExact, true)
+  assert.equal(resolved.redact, 'all')
+  assert.equal(resolved.vendorGit, false)
+})
+
+test('defaults: an unknown redact mode falls back instead of reaching the disk', () => {
+  assert.equal(defaults.resolveConfig({ redact: 'sometimes' }).redact, 'auto')
+  assert.equal(defaults.resolveConfig({ snapshotDays: 0 }).snapshotDays, 30)
+  assert.equal(defaults.resolveConfig({ snapshotDays: '7' }).snapshotDays, 7)
+})
+
+test('defaults: the schema module and the plain defaults agree on every key', async () => {
+  // Two sources of truth, one test: a field added to one and forgotten in the
+  // other would show up as a settings row that does nothing.
+  const { Config } = await import('../lib/schema.js')
+  if (Config === undefined) return // schemastery absent: nothing to compare.
+  const shape = Config.toJSON()
+  assert.deepEqual(Object.keys(shape.dict).sort(), [...defaults.SETTING_KEYS].sort())
+})
+
+// ----------------------------------------------------------------- errors ----
+
+test('errors: a reason code is a closed set, so callers can switch on it', () => {
+  assert.equal(errors.isReason('missing-metadata'), true)
+  assert.equal(errors.isReason('something-nobody-added'), false)
+  const error = new errors.ModpackError('missing-metadata', 'no metadata.json')
+  assert.equal(error.reason, 'missing-metadata')
+  assert.equal(error instanceof Error, true)
+})
+
+// --------------------------------------------------------- pack (integrated) ----
+
+test('pack: the produced directory is a valid modpack and parses back', async (t) => {
+  const dir = makeProfile(t, {
+    '@deepseek-ai/dsh-base': '^0.2.3',
+    '@deepseek-ai/dsh-web-app': '^0.2.3',
+    'dsh-mine': '^1.0.0',
+  }, [
+    '# a comment the packer must preserve in spirit',
+    '- id: mine',
+    '  name: dsh-mine',
+    '  config:',
+    '    password: hunter2',
+    '    url: http://localhost',
+  ].join('\n'))
+
+  // `createTools` wants the profile context; the pack path only reads its fields.
+  const { createTools } = await import('../lib/tools.js')
+  const tools = createTools(
+    { profileContext: { name: 'test', dir, home: dirname(dir), installAnchor: undefined, version: '0.2.3' } },
+    defaults.DEFAULTS,
+  )
+  const pack = tools.find((tool) => tool.name === 'modpack_pack')
+  assert.notEqual(pack, undefined)
+
+  const root = join(scratch(t), 'pack')
+  const result = await pack.execute({ root, name: 'test-pack', description: 'a pack', author: 'Tester' }, {})
+  assert.equal(result.ok, true, JSON.stringify(result))
+
+  // The manifest is the contract with a reader, so validate it as one.
+  const metadata = JSON.parse(readFileSync(join(root, 'metadata.json'), 'utf8'))
+  assert.equal(metadata.name, 'test-pack')
+  assert.equal(metadata.author, 'Tester')
+  assert.equal(metadata.counts.plugins, 1)
+
+  const plugins = pluginsTxt.parse(readFileSync(join(root, 'plugins.txt'), 'utf8'))
+  assert.deepEqual(plugins.plugins.map((row) => row.spec), ['dsh-mine@^1.0.0'])
+
+  // The password must not survive packing, and the harmless sibling must.
+  const fragments = fsx.listFiles(join(root, 'cordis-patch'))
+    .map((entry) => readFileSync(join(root, 'cordis-patch', entry.path), 'utf8'))
+  const joined = fragments.join('\n')
+  assert.equal(joined.includes('hunter2'), false)
+  assert.equal(joined.includes('http://localhost'), true)
+
+  // And the self-check agrees.
+  const finalize = tools.find((tool) => tool.name === 'modpack_finalize')
+  const checked = await finalize.execute({ root }, {})
+  assert.equal(checked.ok, true, JSON.stringify(checked))
+})
+
+test('pack: the tarball named in plugins.txt is the one that was written', async (t) => {
+  // A scoped package is the case that breaks: `@scope/name` has a `/` in it, and
+  // a second naming rule for the file silently produces a pack that references a
+  // tarball it never wrote.
+  const dependencies = { '@scope/thing': 'link:./local-thing', 'keep': '^1.0.0' }
+  const profile = makeProfile(t, dependencies, '[]\n')
+  // `link:./local-thing` resolves against the profile directory, which is where
+  // pnpm ran; putting it anywhere else makes the spec a dead path.
+  const local = join(profile, 'local-thing')
+  mkdirSync(local, { recursive: true })
+  writeFileSync(join(local, 'package.json'), JSON.stringify({ name: '@scope/thing', version: '2.1.0' }))
+
+  const root = join(scratch(t), 'out')
+  const { createTools } = await import('../lib/tools.js')
+  const tools = createTools(
+    { profileContext: { name: 'test', dir: profile, home: dirname(profile), installAnchor: undefined, version: '0.2.3' } },
+    defaults.DEFAULTS,
+  )
+  const pack = await tools.find((tool) => tool.name === 'modpack_pack')
+    .execute({ root, name: 'vendored', description: 'd', author: 'a' }, {})
+  assert.equal(pack.ok, true, pack.error)
+
+  const lines = pluginsTxt.parse(readFileSync(join(root, 'plugins.txt'), 'utf8')).plugins
+  // A vendored line reads as a path spec (`./vendor/…`), which is what pnpm needs.
+  const vendored = lines.find((line) => line.spec.startsWith('./vendor/'))
+  assert.ok(vendored, `the local dependency should be vendored; got ${JSON.stringify(lines.map((line) => line.spec))}`)
+  const onDisk = fsx.listFiles(join(root, 'vendor')).map((entry) => `./vendor/${entry.path}`)
+  assert.ok(onDisk.includes(vendored.spec), `${vendored.spec} is not in ${JSON.stringify(onDisk)}`)
+
+  // And the pack's own validator agrees.
+  const inspected = await tools.find((tool) => tool.name === 'modpack_inspect').execute({ root }, {})
+  assert.equal(inspected.ok, true, JSON.stringify(inspected.errors))
+})
+
+test('install: a git spec keeps its commit and never gets a version suffix', async () => {
+  const { resolveSpecForInstall } = await import('../lib/installer.js')
+  // A git URL carries its own content identity. Appending the pin produced
+  // `…git#abc1234@2.9.1`, which pnpm read as a ref named "abc1234@2.9.1" and
+  // failed to resolve — the whole install rolled back at plugin 28 of 30.
+  const git = 'git+https://github.com/Ebony-Vinyl/dsh-our-free-model.git#bc1dde596471919bc44e08955982412daa7ec28f'
+  assert.deepEqual(resolveSpecForInstall('/tmp/pack', git, '2.9.1'), { absolute: git, kind: 'registry' })
+  // A registry name with no range takes the pin; with a range it keeps the range.
+  assert.equal(resolveSpecForInstall('/tmp/pack', 'dsh-mnemon', '0.5.56').absolute, 'dsh-mnemon@0.5.56')
+  assert.equal(resolveSpecForInstall('/tmp/pack', 'dsh-mnemon@^0.5.56', '0.5.56').absolute, 'dsh-mnemon@^0.5.56')
+  assert.equal(resolveSpecForInstall('/tmp/pack', '@scope/pkg', '1.0.0').absolute, '@scope/pkg@1.0.0')
+  assert.equal(resolveSpecForInstall('/tmp/pack', '@scope/pkg@>=0.2.3-0 <0.3.0', '1.0.0').absolute,
+    '@scope/pkg@>=0.2.3-0 <0.3.0')
+  // A vendor tarball resolves against the pack root, never against the pin.
+  assert.deepEqual(resolveSpecForInstall('/tmp/pack', './vendor/x-1.0.0.tar.gz', '1.0.0'),
+    { absolute: '/tmp/pack/vendor/x-1.0.0.tar.gz', kind: 'vendor' })
+})
+
+test('install: a newer patch release is not a conflict', async (t) => {
+  // The pack pinned 0.9.9 when it was built, but its spec is `^1.4.0`. A machine
+  // holding 1.0.0 satisfies that range, so the plan must keep it. Comparing
+  // against the pin instead made every plugin a "conflict" on a machine that had
+  // picked up a newer patch, and an install rolled back after installing most of
+  // the pack.
+  const source = makeProfile(t, { 'dsh-mine': '^1.4.0' })
+  const { createTools } = await import('../lib/tools.js')
+  const tools = createTools(
+    { profileContext: { name: 'test', dir: source, home: dirname(source), installAnchor: undefined, version: '0.2.3' } },
+    defaults.DEFAULTS,
+  )
+  const root = join(scratch(t), 'pack')
+  const packed = await tools.find((tool) => tool.name === 'modpack_pack')
+    .execute({ root, name: 'p', description: 'd', author: 'T' }, {})
+  assert.equal(packed.ok, true, packed.error)
+
+  // Rewrite the pack's pin to an older patch release, keeping the range.
+  const text = readFileSync(join(root, 'plugins.txt'), 'utf8').replace(/# 1\.0\.0/g, '# 0.9.9')
+  writeFileSync(join(root, 'plugins.txt'), text)
+
+  const target = makeProfile(t, { 'dsh-mine': '^1.4.0' })
+  const plan = await tools.find((tool) => tool.name === 'modpack_plan_install')
+    .execute({ root, profileDir: target }, {})
+  assert.equal(plan.conflicts.length, 0, JSON.stringify(plan.conflicts))
+  assert.ok(
+    plan.actions.some((action) => action.kind === 'keep' && action.name === 'dsh-mine'),
+    `expected a keep, got ${JSON.stringify(plan.actions)}`,
+  )
+})
+
+test('pack: an incompatible DSH version stops the install, not the pack', async (t) => {
+  const dir = makeProfile(t, { '@deepseek-ai/dsh-base': '^0.2.3', 'dsh-mine': '^1.0.0' })
+  const { createTools } = await import('../lib/tools.js')
+  const tools = createTools(
+    { profileContext: { name: 'test', dir, home: dirname(dir), installAnchor: undefined, version: '0.2.3' } },
+    defaults.DEFAULTS,
+  )
+  const root = join(scratch(t), 'pack')
+  const packed = await tools.find((tool) => tool.name === 'modpack_pack')
+    .execute({ root, name: 'p', description: 'd', author: 'T' }, {})
+  assert.equal(packed.ok, true)
+
+  // Rewrite the built pack to target a DSH this installation is not. Editing the
+  // product is the honest way to test this: the plan tool reads the range from
+  // metadata.json and compares it with the RUNNING version (0.2.3 here), which
+  // is the only version it could install into.
+  const manifestPath = join(root, 'metadata.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  manifest.dsh.version = '>=0.9.0 <1.0.0'
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
+
+  const plan = await tools.find((tool) => tool.name === 'modpack_plan_install')
+    .execute({ root, profile: 'other' }, {})
+  // A pack built for 0.2.x must refuse to install into 0.5.x rather than produce
+  // an environment nobody has run.
+  assert.equal(plan.ok, false)
+  assert.ok(JSON.stringify(plan).includes('dshVersion') || JSON.stringify(plan).includes('version'),
+    'the refusal names the version mismatch')
+})

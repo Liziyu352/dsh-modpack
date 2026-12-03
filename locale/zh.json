@@ -1,0 +1,30 @@
+{
+  "meta": {
+    "title": "整合包",
+    "description": "把当前 profile 的插件与配置打包成一个 git 仓库，或把这样的整合包装进某个 profile。",
+    "detail": "打包只写整合包目录；安装会改本机，且动手前一定先给 profile 做快照。"
+  },
+  "title": "整合包",
+  "summary": "打包与安装时使用的默认行为。",
+  "unavailable": "整合包设置暂不可用：Host 还没有把这个插件条目提供出来。",
+  "readOnly": "这个表单当前是只读的。",
+  "save": "保存",
+  "saving": "保存中…",
+  "saveFailed": "保存失败。",
+  "overriddenLabel": "已改",
+  "resetLabel": "还原",
+  "invalidLabel": "不合法",
+  "label": {
+    "vendorGit": "git 插件打包成 tarball",
+    "vendorGitHint": "关闭：git 插件保留 URL 与 commit，可审计、体积小。开启：把源码打进 vendor/，这样即使原仓库还在也能装。",
+    "redact": "打包时的脱敏模式",
+    "redactHint": "auto 抹掉看起来像密钥的值；all 抹掉所有值；none 原样写出，含凭据。",
+    "saveExact": "安装时把版本写死进 package.json",
+    "saveExactHint": "关闭：package.json 写整合包的版本范围。开启：写确定的版本。",
+    "allowPostInstall": "允许 post-install 工具",
+    "allowPostInstallHint": "关闭：即使被要求，modpack_run_post_install 也拒绝执行。开启：在把脚本内容给用户看过之后可以执行。",
+    "snapshotDays": "快照保留天数",
+    "snapshotDaysHint": "安装前自动快照；超过这个天数的旧快照会被清理。"
+  },
+  "tokenHint": "本插件没有用到这个字段，保留。"
+}

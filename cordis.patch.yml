@@ -1,0 +1,10 @@
+# This bundle contributes exactly one entry: the modpack plugin itself.
+#
+# There is no `config:` block here on purpose. The plugin's defaults live in
+# lib/defaults.js and its schema in lib/schema.js; writing them again in this
+# file would create a second source of truth that drifts. A profile that wants
+# different values writes them into its own cordis.patch.yml, which is what the
+# settings page does.
+- insert:
+    - id: dsh-modpack
+      name: dsh-modpack

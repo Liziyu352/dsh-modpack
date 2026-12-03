@@ -1,0 +1,56 @@
+{
+  "name": "dsh-modpack",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Modpacks for DeepSeek Harness: export a configured plugin environment to a git repo, replay it elsewhere.",
+  "license": "MIT",
+  "author": "Liziyu352",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Liziyu352/dsh-modpack.git"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "modpack"
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": ">=0.2.3-0 <0.3.0"
+  },
+  "files": [
+    "lib/",
+    "skills/",
+    "locale/",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "slots",
+        "locale",
+        "configForms"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node test/run.mjs"
+  }
+}

@@ -1,0 +1,4 @@
+node_modules/
+*.log
+.dsh-modpack-tmp/
+/scratch/
