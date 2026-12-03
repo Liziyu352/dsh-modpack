@@ -606,6 +606,29 @@ test('vendor: a symlink inside the package is archived, one that escapes is not'
   assert.ok(result.warnings.some((warning) => warning.includes('escape.txt') && warning.includes('outside')))
 })
 
+test('install: a blank shipped secret does not overwrite a value the reader filled in', async () => {
+  // The pack ships `""` for every redacted key: it had nothing to ship. Writing
+  // that blank over a profile whose patch already holds a typed password is a
+  // silent data loss — the file looks fine and the credential is gone.
+  const pw = await import('../lib/profile-writer.js')
+  const existing = { password: 'typed', hub: { token: 'tok', url: 'http://old' }, keep: 'old' }
+  const incoming = { password: '', hub: { token: '', url: '' }, keep: 'new' }
+  const { config, kept } = pw.keepFilledSecrets(existing, incoming, ['password', 'hub.token'])
+  assert.equal(config.password, 'typed')
+  assert.equal(config.hub.token, 'tok')
+  // Not redacted: the pack's opinion lands, or the install half-applies.
+  assert.equal(config.hub.url, '')
+  assert.equal(config.keep, 'new')
+  assert.deepEqual(kept.sort(), ['hub.token', 'password'])
+  // A blank existing value is not "filled in": a reinstall stays byte-identical.
+  const again = pw.keepFilledSecrets({ password: '' }, { password: '' }, ['password'])
+  assert.equal(again.config.password, '')
+  assert.deepEqual(again.kept, [])
+  // A field the profile never had is not invented either.
+  const missing = pw.keepFilledSecrets({}, { hub: { token: '' } }, ['hub.token'])
+  assert.equal(missing.config.hub.token, '')
+})
+
 test('plugins: a registry dependency has no name in it, so one is never printed alone', async () => {
   // pnpm writes `"@scope/thing": "0.4.22"` — the value is a bare version. Any
   // report built from the value alone says `0.4.22 -> 0.4.22`, which is a row

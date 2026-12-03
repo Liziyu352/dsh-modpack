@@ -37,6 +37,16 @@
   a pack that looks complete. `isInside` resolves both sides before comparing: the parent is
   frequently a symlink itself, and an unresolved comparison reports every file as outside.
 
+### Fixed — a reinstall no longer wipes a filled-in secret
+
+A pack ships every redacted key as `""` because it had nothing to ship. Installing
+that entry over a profile whose patch already holds a typed password overwrote it
+with the blank — the file still looked right and the credential was gone. For a key
+the pack redacted, an existing non-blank value in the target profile now wins, and
+the install says which keys it kept. Every other key still lands exactly as the pack
+says, or an install would leave a config matching neither side, and a blank existing
+value counts as not filled in so a reinstall stays byte-identical.
+
 ### Added — settings page
 
 - Five defaults are editable under Settings → General: `vendorGit`, `redact`, `saveExact`,
