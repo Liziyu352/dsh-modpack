@@ -581,9 +581,13 @@ test('install: a git spec keeps its commit and never gets a version suffix', asy
   assert.equal(resolveSpecForInstall('/tmp/pack', '@scope/pkg', '1.0.0').absolute, '@scope/pkg@1.0.0')
   assert.equal(resolveSpecForInstall('/tmp/pack', '@scope/pkg@>=0.2.3-0 <0.3.0', '1.0.0').absolute,
     '@scope/pkg@>=0.2.3-0 <0.3.0')
-  // A vendor tarball resolves against the pack root, never against the pin.
-  assert.deepEqual(resolveSpecForInstall('/tmp/pack', './vendor/x-1.0.0.tar.gz', '1.0.0'),
-    { absolute: '/tmp/pack/vendor/x-1.0.0.tar.gz', kind: 'vendor' })
+  // A vendor tarball takes the package name as an alias, because pnpm would
+  // otherwise key the dependency by the file name and no lookup by real name
+  // would find it.
+  assert.deepEqual(resolveSpecForInstall('/tmp/pack', './vendor/x-1.0.0.tar.gz', '1.0.0', 'dsh-x'),
+    { absolute: 'dsh-x@file:./vendor/x-1.0.0.tar.gz', kind: 'vendor', relative: 'file:vendor/x-1.0.0.tar.gz' })
+  // Without a name there is nothing to alias; the plain form still resolves.
+  assert.equal(resolveSpecForInstall('/tmp/pack', './vendor/x-1.0.0.tar.gz', '1.0.0').kind, 'vendor')
 })
 
 test('install: a newer patch release is not a conflict', async (t) => {
