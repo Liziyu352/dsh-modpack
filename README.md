@@ -62,7 +62,7 @@ modpack_install  { root: "https://github.com/you/my-env" }
 
 ## Settings
 
-Settings → General → **Modpack**:
+Settings → **Modpack** (a page of its own, next to Appearance and the plugin list):
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -71,6 +71,17 @@ Settings → General → **Modpack**:
 | Save exact versions | off | Write `1.2.3` instead of `^1.2.3` into `package.json` on install |
 | Allow post-install | on | Whether `modpack_run_post_install` may run after confirming |
 | Snapshot retention | 30 | Days before old snapshots are pruned |
+
+The page also shows what the running profile would pack (plugin count, DSH
+version, platform), fetched from `GET /api/dsh-modpack/status` — the browser has
+no `profileContext`, so those facts only exist on the Host.
+
+The five fields are declared in `lib/schema.js` and every one carries
+`.volatile()`, which is what makes them editable without restarting the plugin.
+`Config` is exported as a live binding and filled inside `apply()`: the loader
+reads `runtime.Config` the moment `apply()` returns, so a schema built
+asynchronously would arrive one tick too late and the page would silently never
+appear.
 
 ## Docs
 

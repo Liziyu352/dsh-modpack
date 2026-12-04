@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.2.0 — 2026-12-04
+
+The settings page is rebuilt against the `settings.section` contract. Nothing about
+packing or installing changed; the tool surface is identical.
+
+### Fixed — the page could never have appeared
+
+- **The schema was built one tick too late.** `Config` was assigned inside an
+  `await`ed import, but the loader reads `entry.fiber.runtime.Config` the moment
+  `apply()` returns (`packages/settings/settings/src/index.ts:427`). An async build
+  therefore always arrived after the Host had decided this entry declared no
+  schema, and the settings page silently never existed. `lib/schema.js` now
+  resolves schemastery with `createRequire().resolve()` — synchronous — anchored
+  at the install anchor and then the profile directory.
+- **The client required host packages.** `client.js` asked its factory `require`
+  for `@deepseek-ai/dsh-client-ui-primitives` and `@deepseek-ai/dsh-client-store`.
+  A client bundle's `require` whitelist is exactly `react`; anything else throws
+  and the whole bundle fails to apply, which is invisible until someone opens the
+  page. The page is now hand-built with `h`, self-drawn switches, a native
+  `<select>` and its own styles.
+
+### Changed — a page instead of a collapsed row
+
+- Registered under `settings.section` (its own entry in the settings navigation)
+  rather than `settings.general.item`. Five settings do not belong in a row that
+  folds away.
+- The page shows live runtime facts — profile, DSH version, platform, plugin
+  count — read from `GET /api/dsh-modpack/status`. The browser has no
+  `profileContext`; those facts exist only on the Host, so the route is
+  `auth: 'required'` and answers from what the Host already knows.
+- `/api/dsh-modpack/preview` is now `/api/dsh-modpack/status` and takes the same
+  facts the page renders. `/api/dsh-modpack/report` is unchanged.
+- `form.set()`'s three outcomes are reported separately: acceptance, a Host
+  refusal (`false`), and a transport failure (rejection). Collapsing them would
+  report a refused write as saved.
+- The locale dictionaries moved from `client.js`'s old `LOCALE` constant into the
+  same file's `zh`/`en` objects, and `locale/*.json` now carries only the `meta`
+  block the Host reads for plugin display text — the two used to duplicate each
+  other, and only `meta` is ever read from disk
+  (`packages/boot/app-boot/src/package-meta.ts:120`).
+
+### Added — proof
+
+- `test/settings.test.mjs`: nine headless tests that load the real `client.js`
+  through a `__ModuleLoader__` shim and render it with `react-dom/server`. They
+  assert the id equals the package name, that `require` was asked for `react`
+  only, that `configForms.get()` used the entry id from `cordis.patch.yml`, that
+  both locales render without a React warning, that a switch reflects its value,
+  and that the unavailable / no-form / read-only branches each behave.
+  `npm test` now runs both suites.
+
 ## 0.1.1 — 2026-12-03
 
 ### Fixed — names
@@ -111,3 +162,8 @@ First release.
 - The tar writer emits ustar and refuses a path that cannot be split across `name`/`prefix` rather than
   writing a truncated one.
 - v1 has no in-editor UI for a pack; the tools write files and report paths.
+- **HACK H10**: the config schema resolves schemastery from the installation by
+  reading `process.argv[1]` when `DSH_INSTALL_DIR` does not name one. It has to happen at
+  module scope — cordis snapshots `plugin.Config` before `apply` runs — so the
+  authoritative `profileContext.installAnchor` is not available yet. The fallback can only
+  affect whether the settings page appears; it never changes what a tool does.

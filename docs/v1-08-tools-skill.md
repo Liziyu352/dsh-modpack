@@ -324,22 +324,23 @@ ctx.inject(['systemPrompt'], p => p.effect(() => p.systemPrompt.section({
 
 ## 6. Web 路由
 
-v1 只有一条：结果页。
+两条，职责分开：
 
 ```js
-ctx.inject(['webServer'], w => w.effect(() => w.webServer.register({
-  kind: 'prefix',
-  path: '/modpack',
-  handler: async (req, res) => {
-    // GET /modpack/report?root=...&token=...
-    // 渲染最近一次 install/plan 的结果（服务端渲染 HTML）
-  },
+ctx.inject(['webServer'], w => w.effect(() => {
+  // 1. 设置页要的运行时事实：哪个 profile、打了多少插件、DSH 版本、平台。
+  //    浏览器端没有 profileContext，这些只能问 Host。
+  w.webServer.register({ kind: 'exact', path: '/api/dsh-modpack/status', auth: 'required', handler })
+  // 2. install / plan 的完整结果页（tool render 会截断）。
+  w.webServer.register({ kind: 'exact', path: '/api/dsh-modpack/report', auth: 'anonymous', handler })
 }), 'dsh-modpack:routes'))
 ```
 
-**用途**：install 的结果可能在 tool render 里被截断；给一个完整页面看。
+**一条 path 一条 route**：Host 的 exact 表按 path 建键，同 path 注册两次会抛 duplicate；方法分派在 handler 里做。
 
-**安全**：只应答 `GET`，路径参数必须是**已注册过的 root**（in-memory 白名单，由 `modpack_install` 写入），防目录遍历。
+**`/status` 必须是 `auth: 'required'`**：它由设置页同源 fetch（带 cookie），没有任何理由放行匿名。它只读，且只回本 profile 的事实。
+
+**`/report` 是 `auth: 'anonymous'` + 白名单**：`root` 参数必须在进程内的**已注册 root 集合**里（由 `modpack_inspect` / `modpack_install` 写入），否则 403。这是防目录遍历的手段 —— 白名单，不是路径检查，任何编码技巧都绕不过"这个目录从没被这个进程问过"。
 
 ## 7. 注册入口
 

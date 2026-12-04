@@ -1,8 +1,8 @@
 {
   "name": "dsh-modpack",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Modpacks for DeepSeek Harness: export a configured plugin environment to a git repo, replay it elsewhere.",
+  "description": "Modpacks for DeepSeek Harness: package a configured plugin environment into a git repository, replay it into a profile. With a settings page for the packer defaults.",
   "license": "MIT",
   "author": "Liziyu352",
   "repository": {
@@ -51,6 +51,6 @@
     }
   },
   "scripts": {
-    "test": "node test/run.mjs"
+    "test": "node test/run.mjs && node test/settings.test.mjs"
   }
 }

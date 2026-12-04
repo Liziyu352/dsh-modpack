@@ -1,30 +1,6 @@
 {
   "meta": {
     "title": "Modpack",
-    "description": "Package this profile's plugins and configuration into a git repository, or install such a package into a profile.",
-    "detail": "Packing writes a modpack repository; installing replays one. Installing is the only action that changes this machine, and it always snapshots the profile first."
-  },
-  "title": "Modpack",
-  "summary": "Defaults used when packing and installing.",
-  "unavailable": "The modpack settings are not available yet. The plugin entry has not been served by the Host.",
-  "readOnly": "This form is read-only right now.",
-  "save": "Save",
-  "saving": "Saving…",
-  "saveFailed": "Saving failed.",
-  "overriddenLabel": "changed",
-  "resetLabel": "reset",
-  "invalidLabel": "invalid",
-  "label": {
-    "vendorGit": "Archive git plugins as tarballs",
-    "vendorGitHint": "Off: a git plugin keeps its URL and commit, which stays auditable and small. On: its source is archived into vendor/ so the pack does not depend on the repository still existing.",
-    "redact": "Redaction mode when packing",
-    "redactHint": "auto strips values that look like secrets; all strips every value; none writes everything, including credentials.",
-    "saveExact": "Pin installed versions in package.json",
-    "saveExactHint": "Off: the pack's version range goes into package.json. On: the exact version does.",
-    "allowPostInstall": "Allow the post-install tool",
-    "allowPostInstallHint": "Off: modpack_run_post_install refuses even when asked. On: it may run, after the script's contents have been shown.",
-    "snapshotDays": "Keep snapshots for (days)",
-    "snapshotDaysHint": "A snapshot is taken before every install; older ones are pruned past this age."
-  },
-  "tokenHint": "Not used by this plugin; reserved."
+    "description": "Package this profile's plugins and configuration into a version-controlled modpack repository, or replay one into another profile. Packing only writes the target directory; installing changes this machine and always snapshots the profile first."
+  }
 }

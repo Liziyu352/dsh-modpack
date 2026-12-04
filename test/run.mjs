@@ -469,8 +469,32 @@ test('defaults: the schema module and the plain defaults agree on every key', as
   // other would show up as a settings row that does nothing.
   const { Config } = await import('../lib/schema.js')
   if (Config === undefined) return // schemastery absent: nothing to compare.
+  // schemastery's toJSON is a reference graph, not a tree: the root is one of
+  // `refs`, named by `uid`, and every nested schema is a number pointing into it.
   const shape = Config.toJSON()
-  assert.deepEqual(Object.keys(shape.dict).sort(), [...defaults.SETTING_KEYS].sort())
+  const root = shape.refs[String(shape.uid)]
+  const keys = Object.keys(root.dict).sort()
+  assert.deepEqual(keys, [...defaults.SETTING_KEYS].sort())
+  // Every field must be volatile, or the Host builds a form with no rows in it.
+  const inert = keys.filter((key) => shape.refs[String(root.dict[key])]?.meta?.volatile !== true)
+  assert.deepEqual(inert, [], 'a field without .volatile() never reaches the settings form')
+})
+
+test('config: a volatile field is read at use time, not snapshotted at startup', async () => {
+  // The regression this guards: `apply` once captured `resolveConfig(config)` in a
+  // local. `settings.mutate` writes through the volatile reference, so the page
+  // showed the new value while every tool kept using the startup one — a write
+  // that reports success and changes nothing.
+  let stored = false
+  const volatile = { get: () => stored, [Symbol.for('cosmokit.volatile.write')]: (next) => { stored = next } }
+  const config = { vendorGit: volatile, snapshotDays: 30 }
+  const readVendorGit = () => defaults.resolveConfig(config).vendorGit
+
+  assert.equal(readVendorGit(), false)
+  stored = true
+  assert.equal(readVendorGit(), true, 'a later read must see the value the page wrote')
+  // And a non-volatile sibling keeps working through the same call.
+  assert.equal(defaults.resolveConfig(config).snapshotDays, 30)
 })
 
 // ----------------------------------------------------------------- errors ----
@@ -682,17 +706,22 @@ const z = {
 }
 export default z
 `)
-  const z = await schema.loadSchemastery(root)
-  assert.ok(z !== undefined, 'the profile anchor must find the copy it links')
+  // The factories are exercised directly: the module publishes its own schema
+  // from the installation at import time, so what a test can control is the
+  // two pure steps it is built from.
+  const z = schema.loadSchemasteryFrom(join(root, 'package.json'))
+  assert.ok(z !== undefined, 'the anchor must find the copy it links')
   const built = schema.buildConfig(z)
-  assert.ok(typeof built === 'object')
-  // A directory with nothing installed is not a crash: the page simply hides.
-  // It must be a SIBLING of `root`, not a child: createRequire walks up, so a
-  // child would still find root's node_modules.
-  const outside = join(tmpdir(), `modpack-bare-${process.pid}-${Date.now()}`)
-  fsx.ensureDir(outside)
-  t.after(() => fsx.removeTree(outside))
-  assert.equal(await schema.loadSchemastery(outside), undefined)
+  // A schema is published by identity: it is the object the registry snapshots,
+  // and its only requirement is that it can describe itself.
+  assert.equal(typeof built.toJSON, 'function', 'a built schema is published as-is')
+  // Resolution is honest about what it can see: an anchor whose lookup chain has
+  // no schemastery answers undefined rather than reaching for a global.
+  const bare = join(tmpdir(), `modpack-bare-${process.pid}-${Date.now()}`)
+  fsx.ensureDir(bare)
+  t.after(() => fsx.removeTree(bare))
+  fsx.writeJsonAtomic(join(bare, 'package.json'), { name: 'bare', version: '1.0.0' })
+  assert.equal(schema.loadSchemasteryFrom(join(bare, 'package.json')), undefined)
 })
 
 test('patch: appending to a fresh profile drops the [] placeholder', async () => {
