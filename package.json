@@ -1,6 +1,6 @@
 {
   "name": "dsh-modpack",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Modpacks for DeepSeek Harness: package a configured plugin environment into a git repository, replay it into a profile. With a settings page for the packer defaults.",
   "license": "MIT",

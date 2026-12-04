@@ -72,6 +72,8 @@
         statusSkipped: '跳过（DSH 自带）',
         vendorGitTitle: '把 git 插件打包成 tarball',
         vendorGitHint: '关闭（默认）：git 插件保留 URL 与 commit，可审计、体积小。开启：把源码打进 vendor/，即使原仓库消失也能装。',
+        linkModeTitle: '本地目录插件（link:）怎么处理',
+        linkModeHint: 'auto（默认）：只有能证明本地副本就是已发布版本时（git HEAD 与发布的 gitHead 相同、工作树干净）才写成 npm 版本，否则打成 tarball。vendor：一律打 tarball，不再向 registry 求证。',
         redactTitle: '打包时的脱敏模式',
         redactHint: 'auto：抹掉看起来像密钥的值（默认）。all：抹掉所有配置值。none：原样写出，含凭据 —— 只在你自己看得见的仓库里这么做。',
         saveExactTitle: '安装时把版本写死',
@@ -115,6 +117,8 @@
         statusSkipped: 'Skipped (DSH-provided)',
         vendorGitTitle: 'Archive git plugins as tarballs',
         vendorGitHint: 'Off (default): a git plugin keeps its URL and commit — auditable and small. On: its source is archived into vendor/ so the pack installs even if the repository disappears.',
+        linkModeTitle: 'How a local directory (link:) is packed',
+        linkModeHint: 'auto (default): a registry spec is used only when the local copy is provably the published release — same git HEAD as the published gitHead, clean worktree. Otherwise the directory is archived as a tarball. vendor: always archive, never ask the registry.',
         redactTitle: 'Redaction mode when packing',
         redactHint: 'auto: strip values that look like secrets (default). all: strip every value. none: write everything, credentials included — only for a repository only you can read.',
         saveExactTitle: 'Pin installed versions',
@@ -154,6 +158,7 @@
       /** The five editable defaults, mirroring `lib/schema.js` exactly. */
       const FIELDS = [
         { key: 'vendorGit', kind: 'boolean', titleKey: 'vendorGitTitle', hintKey: 'vendorGitHint' },
+        { key: 'linkMode', kind: 'choice', options: ['auto', 'vendor'], titleKey: 'linkModeTitle', hintKey: 'linkModeHint' },
         { key: 'redact', kind: 'choice', options: ['auto', 'all', 'none'], titleKey: 'redactTitle', hintKey: 'redactHint' },
         { key: 'saveExact', kind: 'boolean', titleKey: 'saveExactTitle', hintKey: 'saveExactHint' },
         { key: 'allowPostInstall', kind: 'boolean', titleKey: 'allowPostInstallTitle', hintKey: 'allowPostInstallHint' },

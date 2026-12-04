@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.3.0 — 2026-12-05
+
+A `link:` dependency is no longer treated as "a directory, therefore archive it".
+The packer now asks the registry, and writes a published version when — and only
+when — it can prove the local copy is that release. See `docs/v1-10-link-plugins.md`
+for the design and the upstream facts this rests on.
+
+### Added
+
+- **`linkMode`** setting and `modpack_pack` argument: `auto` (default) decides per
+  plugin, `vendor` never asks the registry at all. Exposed on the settings page.
+- **`lib/link-resolve.js`** — `gitState()` / `probePublished()` / `decideLink()`.
+  The decision needs two independent proofs: the registry's `gitHead` for the
+  published version, and the local `git HEAD` plus a clean `git status`. A
+  version number alone proves nothing, which is why the earlier
+  "`link:` → always vendor" rule was safe but wasteful, and "`link:` → trust the
+  local `package.json` version" would have been wrong.
+- **`linkResolutions`** in `metadata.json` and in the `modpack_pack` result: one
+  row per local dependency with the decision and the reason. A tarball cannot
+  say what is inside it, so this is the only record a reader has.
+- **Credential guards for vendoring** (`docs/v1-10 §3.1`, §5.3). Vendoring is a
+  blacklist; `npm publish` is a whitelist, and a `link:` dependency is a whole
+  development directory. Two checks, both report-only:
+  - name-based: `.env*`, `.npmrc`, `.yarnrc*`, `.pnpmfile.cjs`, `.git-credentials`,
+    `.netrc`, `id_rsa`/`id_ed25519`/…, `*.pem|key|p12|pfx|jks|keystore`, `*.url`
+    (a generated launcher URL carries a session token), `secrets*.{yml,json,toml}`,
+    `credentials.*`. A hit is **skipped and warned**, never silently dropped.
+  - content-based: `looksSecretInText()` scans text files for an unanchored token
+    shape. A hit is **warned and left intact** — rewriting a plugin's source could
+    break it, and a silently altered file is worse than a reported one.
+
+### Fixed
+
+- **The version list was read as an array; it is an object.**
+  `PluginVersionList` is `{status:'listed'|'refused', …}` (types.ts), so every
+  lookup yielded an empty Map and every range silently degraded to
+  `^<installed>`. Ranges now come from the registry when it answers.
+- **The installed version was missing from the version list.** `listVersions`
+  only reports versions *newer* than the installed one (`newerVersions` filters
+  `semver.gt`), so a range computed from it alone excluded the version the pack
+  was actually tested on — installed 0.5.0 with 0.5.1 published produced
+  `^0.5.1`. The installed version is put back before the range is computed.
+- **`modpack_finalize` rejected a correct pack.** The duplicate-plugin check
+  keyed on `packageNameOf(spec)`, which is `null` for every
+  `./vendor/*.tar.gz` row, so all vendor rows collided and a pack failed its own
+  validation. Vendor rows are keyed on the spec instead.
+- **Vendored tarballs were not reproducible.** Every member carried
+  `Date.now()`, so the same source packed to different bytes on every run. All
+  members are stamped with `499162500` (1985-07-01Z, npm's own constant), making
+  the tarball's sha256 usable as an identity.
+- **`path too long` no longer fires on a long but valid path.** (carried over)
+
 ## 0.2.0 — 2026-12-04
 
 The settings page is rebuilt against the `settings.section` contract. Nothing about

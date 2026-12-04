@@ -142,11 +142,21 @@ for (const name of bundles) {
 | spec 形态 | 判定 | 处理 |
 |---|---|---|
 | `1.2.3` / `^1.2.3` / `latest` / `latest` 之类 | registry | 查 registry 算 range |
-| `link:/abs/path` 或 `file:/abs/path` | 本地目录 | **打包成 tarball** |
+| `link:/abs/path` 或 `file:/abs/path` | 本地目录 | 先查 registry：能证明与已发布版本等价 → **远程包**；否则 **打包成 tarball**（修订见 v1-10） |
 | `git+https://...` / `github:user/repo` | git | **保留 URL**（默认） |
 | `https://.../x.tgz` | 远程 tarball | 原样保留 URL |
 
 ### 4.1 本地目录 → tarball
+
+> **修订（见 [v1-10](v1-10-link-plugins.md)）**：这一节的无条件 tarball 化已被推翻。
+> 正确的顺序是先问 registry：能证明本地副本与已发布版本内容等价时用远程包，
+> 否则才 tarball。理由有三条，都在 v1-10 里给了实测证据：
+> ① `link:` 多打在作者的开发目录上，里面有 `.env`、运行产物、测试脚本，
+> 而 vendoring 用的是**黑名单**（只排 4 个目录名 + 3 个后缀），
+> npm 用的是 `files` **白名单**——实测同一个包两边文件集相差 8 个；
+> ② 版本号相等不代表文件集相等；
+> ③ 远程包本身就是脱敏后的产物，降级顺带消掉泄露面。
+> 本节余下内容保留，作为"无法证明等价时"的分支。
 
 ```
 源目录：/home/liziyu352/dsh-global-todo-connector
@@ -164,6 +174,35 @@ plugins.txt 写：./vendor/dsh-global-todo-connector-0.9.0.tar.gz  # 0.9.0
 - 版本从源目录的 `package.json` 读（**不是**从 `node_modules` 读 —— link 依赖的目标目录才是权威）。
 - 若源目录没有 `package.json` → `abort('not-a-package')`。
 - 若源目录有 `prepare` / `prepack` 脚本 → **warn**，因为它们没跑过，tarball 里可能是未构建的源码。
+
+#### 4.1.0 已实装：先问 registry，证明不了才 tarball（0.3.0）
+
+上面那段"修订"已落地为 `lib/link-resolve.js`。判据（`decideLink`）是**两项独立证明**，
+缺一即 vendor —— 版本号相等不算证据：
+
+| 证明 | 来源 | 缺了它为什么不行 |
+|---|---|---|
+| 发布版的 `gitHead` | `pnpm view <name> version gitHead versions --json` | npm 允许用 `--ignore-scripts` / 换一台机器发布，tag 指向的提交与本地 HEAD 无必然关系 |
+| 本地 `git HEAD` + `git status --porcelain` 为空 | `git -C <dir> rev-parse HEAD` / `status --porcelain` | 本地可能领先/落后于发布点，或带着未提交的改动——那是不存在于任何发布版的代码 |
+
+三种真实样本的判定（实测）：
+
+| 插件 | registry 回答 | git | 结论 |
+|---|---|---|---|
+| `@liziyu352/dsh-desktop-web` | 0.2.0，gitHead `ca1d651` | HEAD `ca1d651`，干净 | **registry**：写 `@liziyu352/dsh-desktop-web@^0.2.0` |
+| `dsh-global-todo-connector` | `ERR_PNPM_FETCH_500`（npmmirror 对不存在的包回 500，不是 404） | HEAD `5d8f979`，干净 | **vendor**：无法判定 |
+| `dsh-modpack` | 0.2.1，gitHead `88d2430` | HEAD `0d0895f`，13 处改动 | **vendor**：工作树有未提交改动 |
+
+**`pnpm view` 的两个必要参数**：`--config.fetch-retries=0`（否则"包不存在"被当可重试失败，
+无限退避到超时：实测 12057ms timedOut vs 1452ms 返回）与 `--config.fetch-timeout=5000`。
+
+**"无法判定"不是错误**：超时、500、`fetch failed` 都落到 `status: 'unknown'`，结果是 vendor
+（保守方向），`why` 里写明 registry 说了什么。判定行同时进 `metadata.json` 的
+`linkResolutions`（tarball 自身说不出里面是什么，这是读者唯一的记录）与 `modpack_pack` 的
+返回值。
+
+`linkMode: 'vendor'` 跳过整个 registry 探测——作者已经知道要归档时，问一次 registry 只是
+多等 1.5 秒。
 
 #### 4.1.1 符号链接（v1.1）
 

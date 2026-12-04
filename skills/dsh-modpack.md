@@ -26,9 +26,16 @@ Packing only writes into the modpack directory. It never changes the profile.
    the pack is ready.
 
 If the user asks for a different default (archive git plugins, redact more or
-less, pin exact versions), pass `vendorGit` / `redact` / `saveExact` to
-`modpack_pack` on that call, or change the defaults from the Modpack settings
-page.
+less, pin exact versions), pass `vendorGit` / `linkMode` / `redact` /
+`saveExact` to `modpack_pack` on that call, or change the defaults from the
+Modpack settings page.
+
+**A local directory plugin (`link:`) is decided per plugin.** With
+`linkMode: 'auto'` the packer asks the registry and writes a published version
+only when it can prove the local copy is that release — same git commit, clean
+worktree. Otherwise it archives the directory into `vendor/`. The result names
+each plugin under `links`; tell the user which ones were archived and why, since
+an archived directory is the author's working tree, not a release.
 
 ### Do not read the configuration back
 

@@ -103,6 +103,7 @@ DSH 的 `defineTool` 接受两种 schema。**dsh-modpack 用原始 JSON Schema**
   mode?: 'session' | 'inline'   默认 'session'
   redact?: 'auto' | 'all' | 'none'   默认 'auto'
   vendorGit?: boolean     默认 false
+  linkMode?: 'auto' | 'vendor'   默认 auto（link: 依赖是否允许写成 registry spec）
   profile?: string        默认 当前 profile
 
 返回：

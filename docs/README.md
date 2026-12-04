@@ -16,6 +16,7 @@
 | [v1-07-installer.md](v1-07-installer.md) | **安装流程**：inspect/plan/apply、冲突三选项、快照回滚 | 需求 3.2 |
 | [v1-08-tools-skill.md](v1-08-tools-skill.md) | 14 个 Tool 的签名与 Skill 内容 | 需求 3 |
 | [v1-09-plan.md](v1-09-plan.md) | 目录布局、分层规则、实施顺序、测试策略、**hack 清单** | 实施 |
+| [v1-10-link-plugins.md](v1-10-link-plugins.md) | **软链接插件的实测流程、已有缺陷与下游加固方案**（含一课安全审计） | 需求 3.1 修订 |
 
 ## 一页纸摘要
 
@@ -47,3 +48,5 @@ profile  ──packer──▶  整合包仓库  ──installer──▶  profi
 | Q3 | v1 是否需要内嵌编辑器 UI？ | 不做，只返回文件绝对路径 |
 | Q4 | Skill 用 `ctx.skills.register()` 还是包内 `skills/` 目录？ | 用 register（与既有插件做法不同） |
 | Q5 | `cordis-patch/` 按 bundle 分文件，还是单个大文件？ | 分文件 |
+
+Q6–Q10 见 [v1-10 §8](v1-10-link-plugins.md#8-未决问题)（link 降级的 pin 取值、内容哈希比对、凭据文件处理、manifestVersion）。

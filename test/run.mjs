@@ -20,6 +20,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { test } from 'node:test'
 
 import * as semver from '../lib/semver.js'
@@ -879,4 +880,276 @@ test('pack: an incompatible DSH version stops the install, not the pack', async 
   assert.equal(plan.ok, false)
   assert.ok(JSON.stringify(plan).includes('dshVersion') || JSON.stringify(plan).includes('version'),
     'the refusal names the version mismatch')
+})
+
+// -------------------------------------------------------------- link plugins --
+
+test('link: a published copy with the same git HEAD becomes a registry spec', async () => {
+  const { decideLink, usableRemote } = await import('../lib/link-resolve.js')
+  const remote = {
+    status: 'published', version: '0.2.0', gitHead: 'ca1d651f911d305e148466c41a27bbe3da0dec6c',
+    versions: ['0.1.0', '0.2.0'], registry: 'r', why: 'publishes 0.2.0', elapsedMs: 1,
+  }
+  const clean = { isRepo: true, head: 'ca1d651f911d305e148466c41a27bbe3da0dec6c', dirty: false, dirtyFiles: [], why: 'clean' }
+  // The pack may name a published package ONLY when the local directory is that
+  // release. Same commit + clean worktree is the proof (docs/v1-10 §4.4).
+  assert.equal(decideLink({ name: 'x', localVersion: '0.2.0', remote, git: clean }).decision, 'registry')
+
+  // A dirty worktree is code that exists in no release at all — the one case a
+  // version number cannot express.
+  const dirty = { ...clean, dirty: true, dirtyFiles: ['index.js'], why: '1 path(s) modified' }
+  const decided = decideLink({ name: 'x', localVersion: '0.2.0', remote, git: dirty })
+  assert.equal(decided.decision, 'vendor')
+  assert.match(decided.why, /uncommitted/)
+
+  // A different commit means the local copy is ahead of or behind the release.
+  const ahead = { ...clean, head: '1111111111111111111111111111111111111111' }
+  assert.equal(decideLink({ name: 'x', localVersion: '0.2.0', remote, git: ahead }).decision, 'vendor')
+
+  // No git at all: nothing to compare, so nothing is proven.
+  const notRepo = { isRepo: false, head: null, dirty: false, dirtyFiles: [], why: 'not a git working tree' }
+  assert.equal(decideLink({ name: 'x', localVersion: '0.2.0', remote, git: notRepo }).decision, 'vendor')
+
+  // An unpublished package is normal, not an error.
+  const absent = { status: 'absent', version: null, gitHead: null, versions: [], registry: 'r', why: 'not published', elapsedMs: 1 }
+  assert.equal(decideLink({ name: 'x', localVersion: '0.1.0', remote: absent, git: clean }).decision, 'vendor')
+
+  // npm's staged-publishing placeholder is a "published version" with no code.
+  assert.equal(usableRemote({ status: 'published', version: '0.0.0-stage' }), false)
+  assert.equal(usableRemote({ status: 'published', version: '0.2.0' }), true)
+})
+
+test('link: a registry answer without a gitHead cannot prove equivalence', async () => {
+  const { decideLink } = await import('../lib/link-resolve.js')
+  const noHead = {
+    status: 'published', version: '0.2.0', gitHead: null, versions: ['0.2.0'], registry: 'r', why: 'publishes 0.2.0', elapsedMs: 1,
+  }
+  const clean = { isRepo: true, head: 'ca1d651f911d305e148466c41a27bbe3da0dec6c', dirty: false, dirtyFiles: [], why: 'clean' }
+  // dsh-mnemon really is published without a gitHead, so this is a live branch,
+  // not a hypothetical: the answer has to be "vendor", never "assume equal".
+  const decided = decideLink({ name: 'x', localVersion: '0.2.0', remote: noHead, git: clean })
+  assert.equal(decided.decision, 'vendor')
+  assert.match(decided.why, /gitHead/)
+})
+
+test('link: the resolved spec pins the PUBLISHED version, not the local one', async () => {
+  const { resolvePluginSpec } = await import('../lib/packer.js')
+  const entry = { name: '@scope/pkg', shape: 'link', version: '0.2.0', targetDir: '/tmp/pkg' }
+  const link = { decision: 'registry', why: 'same commit', localVersion: '0.2.0', remoteVersion: '0.2.0' }
+  const spec = resolvePluginSpec(entry, { dshVersion: '0.2.3', link, warn: () => {} })
+  assert.equal(spec.spec, '@scope/pkg@^0.2.0')
+  assert.equal(spec.shape, 'registry')
+  // The pin is what `plugins.txt`'s comment column shows; it must name the
+  // version the reader will actually install.
+  assert.equal(spec.pin, '0.2.0')
+
+  // Without a decision the local directory is archived, and a `link:` row never
+  // leaks the packing machine's path into plugins.txt.
+  const vendored = resolvePluginSpec(entry, { dshVersion: '0.2.3', link: null, warn: () => {} })
+  assert.equal(vendored.shape, 'vendor')
+  assert.ok(vendored.spec.startsWith('./vendor/'))
+  assert.ok(!vendored.spec.includes('/tmp/pkg'))
+})
+
+test('vendor: credential files are skipped, and the reader is told', async (t) => {
+  const { vendorDirectory, isSensitivePath } = await import('../lib/packer.js')
+  const root = scratch(t)
+  const source = join(root, 'pkg')
+  mkdirSync(source, { recursive: true })
+  // The three shapes a `link:` plugin really carries: a dotenv, a generated
+  // launcher URL with a session token, and a local secrets file.
+  writeFileSync(join(source, '.env'), 'API_KEY=sk-live-abc\n')
+  writeFileSync(join(source, 'desktop-autoweb.url'), 'http://127.0.0.1:3080/?token=SECRET\n')
+  writeFileSync(join(source, 'secrets.yml'), 'token: hunter2\n')
+  writeFileSync(join(source, 'package.json'), '{"name":"p","version":"1.0.0"}\n')
+  writeFileSync(join(source, 'index.js'), 'export default 1\n')
+
+  assert.equal(isSensitivePath('.env'), true)
+  assert.equal(isSensitivePath('.env.local'), true)
+  assert.equal(isSensitivePath('desktop-autoweb.url'), true)
+  assert.equal(isSensitivePath('index.js'), false)
+  assert.equal(isSensitivePath('src/config.json'), false)
+
+  const out = vendorDirectory(root, { name: 'p', targetDir: source, version: '1.0.0' })
+  const archived = tar.readTar(gunzipSync(readFileSync(out.absolute))).entries.map((row) => row.path)
+  assert.ok(!archived.some((path) => path.endsWith('.env')), `a dotenv reached the archive: ${archived}`)
+  assert.ok(!archived.some((path) => path.endsWith('.url')), `a token URL reached the archive: ${archived}`)
+  assert.ok(!archived.some((path) => path.endsWith('secrets.yml')), `a secrets file reached the archive: ${archived}`)
+  // Every skip is reported: a pack that silently lost a file looks complete.
+  assert.equal(out.warnings.filter((line) => line.includes('credential file')).length, 3)
+})
+
+test('vendor: two packs of the same source are byte identical', async (t) => {
+  const { vendorDirectory } = await import('../lib/packer.js')
+  const root = scratch(t)
+  const source = join(root, 'pkg')
+  mkdirSync(source, { recursive: true })
+  writeFileSync(join(source, 'package.json'), '{"name":"p","version":"1.0.0"}\n')
+  writeFileSync(join(source, 'index.js'), 'export default 1\n')
+  const entry = { name: 'p', targetDir: source, version: '1.0.0' }
+  const first = vendorDirectory(root, entry)
+  // Wait long enough that a wall-clock mtime would differ.
+  await new Promise((resume) => setTimeout(resume, 1100))
+  const second = vendorDirectory(root, entry)
+  // Without a pinned mtime this fails, and the failure is not cosmetic: a
+  // vendored tarball that changes bytes on every pack turns the git history
+  // into unreviewable binary diffs and makes sha256 useless as an identity.
+  assert.equal(second.sha256, first.sha256)
+})
+
+test('registry: the version list is read from the Host shape, not as an array', async () => {
+  const { fetchVersionIndex } = await import('../lib/registry.js')
+  const listing = {
+    status: 'listed', installed: '0.5.0', registry: 'https://registry.npmjs.org', attempts: [], omitted: 0,
+    versions: [
+      { version: '0.5.0', tags: ['latest'], prerelease: false, bundle: true },
+      { version: '0.5.56', tags: [], prerelease: false, bundle: true },
+      // Cannot compose, so it must not widen the range.
+      { version: '0.6.0', tags: [], prerelease: false, bundle: false },
+      // The Host already judged this one unfit for the running DSH.
+      { version: '0.7.0', tags: [], prerelease: false, bundle: true, incompatible: { reason: 'needs dsh 0.3' } },
+    ],
+  }
+  const ctx = { pluginManager: { installBundle() {}, inspect() {}, listVersions: async () => listing } }
+  const index = await fetchVersionIndex(ctx, ['pkg'])
+  // A `PluginVersionList` is an object with a `status` discriminant. Reading it
+  // as an array yielded an empty Map for every package, which silently made all
+  // ranges degrade to `^<installed>` (docs/v1-10 §3.2).
+  // `installed` is put back into the list: `listVersions` only reports versions
+  // NEWER than it (`newerVersions` filters `semver.gt`), so without this the
+  // computed range would exclude the version the pack was actually tested on.
+  const listed = index.get('pkg').versions
+  assert.ok(listed.includes('0.5.0'), `the installed version must be in the list: ${listed}`)
+  assert.ok(listed.includes('0.5.56'))
+  // Neither the incompatible one nor the one that cannot compose is present.
+  assert.ok(!listed.includes('0.6.0'))
+  assert.ok(!listed.includes('0.7.0'))
+
+  // A refusal is the normal answer for a git install: no entry, no crash.
+  const refused = {
+    pluginManager: {
+      installBundle() {}, inspect() {},
+      listVersions: async () => ({ status: 'refused', problem: 'not-updatable', reason: 'git', attempts: [] }),
+    },
+  }
+  assert.equal((await fetchVersionIndex(refused, ['pkg'])).size, 0)
+})
+
+test('registry: a real version list yields a range instead of a caret on the local copy', async () => {
+  const { resolvePluginSpec } = await import('../lib/packer.js')
+  const entry = { name: 'dsh-mnemon', shape: 'registry', version: '0.5.0', dependency: '0.5.0' }
+  const warnings = []
+  const spec = resolvePluginSpec(entry, {
+    dshVersion: '0.2.3-alpha.2',
+    fetched: { versions: ['0.5.0', '0.5.1', '0.5.56'], engines: {} },
+    warn: (line) => warnings.push(line),
+  })
+  assert.equal(spec.spec, 'dsh-mnemon@^0.5.0')
+  // No degradation warning: the registry DID answer.
+  assert.deepEqual(warnings, [])
+
+  // Crossing a minor inside 0.x names the window explicitly, because a caret
+  // would clip at 0.6.0 and miss a version the author tested.
+  const across = resolvePluginSpec(entry, {
+    dshVersion: '0.2.3-alpha.2',
+    fetched: { versions: ['0.5.0', '0.6.2'], engines: {} },
+    warn: () => {},
+  })
+  assert.equal(across.spec, 'dsh-mnemon@>=0.5.0 <0.7.0')
+})
+
+
+test('registry: a range computed from newer-only versions still installs the tested one', async () => {
+  const { fetchVersionIndex } = await import('../lib/registry.js')
+  const { resolvePluginSpec } = await import('../lib/packer.js')
+  const listing = (installed, versions) => ({
+    pluginManager: {
+      installBundle() {}, inspect() {},
+      listVersions: async () => ({ status: 'listed', installed, registry: 'r', attempts: [], omitted: 0, versions }),
+    },
+  })
+  const installed = (text) => ({ name: 'pkg', shape: 'registry', version: text })
+
+  // Already on the newest release: the Host answers with an empty list, and the
+  // range must be that exact version rather than "latest" or a bare name.
+  const newest = await fetchVersionIndex(listing('0.5.56', []), ['pkg'])
+  const newestSpec = resolvePluginSpec(installed('0.5.56'), { dshVersion: '0.2.3', fetched: newest.get('pkg'), warn() {} })
+  assert.equal(newestSpec.spec, 'pkg@0.5.56')
+
+  // Behind by a patch: `^0.5.0` must still accept 0.5.0. A range built only from
+  // 0.5.1/0.5.56 would read `^0.5.1`, silently excluding the version this pack
+  // was built and tested against.
+  const behind = await fetchVersionIndex(listing('0.5.0', [
+    { version: '0.5.1', tags: [], prerelease: false, bundle: true },
+    { version: '0.5.56', tags: [], prerelease: false, bundle: true },
+  ]), ['pkg'])
+  const behindSpec = resolvePluginSpec(installed('0.5.0'), { dshVersion: '0.2.3', fetched: behind.get('pkg'), warn() {} })
+  assert.equal(behindSpec.spec, 'pkg@^0.5.0')
+  assert.equal(semver.satisfies('0.5.0', '^0.5.0'), true)
+
+  // A newer minor exists: the window still has to reach it, because the author
+  // owns that version line and a caret would clip at 0.6.0.
+  const across = await fetchVersionIndex(listing('0.5.0', [
+    { version: '0.6.2', tags: [], prerelease: false, bundle: true },
+  ]), ['pkg'])
+  const acrossSpec = resolvePluginSpec(installed('0.5.0'), { dshVersion: '0.2.3', fetched: across.get('pkg'), warn() {} })
+  assert.equal(acrossSpec.spec, 'pkg@>=0.5.0 <0.7.0')
+  assert.equal(semver.satisfies('0.6.2', '>=0.5.0 <0.7.0'), true)
+})
+
+test('vendor: a token inside an ordinary file is reported, and the file is not altered', async (t) => {
+  const { vendorDirectory } = await import('../lib/packer.js')
+  const { looksSecret, looksSecretInText } = await import('../lib/redact.js')
+  // The distinction that matters: `looksSecret` judges a whole VALUE, so a file
+  // body can never match it. Pointing it at a file was the bug — every scan
+  // silently found nothing.
+  assert.equal(looksSecret('{"url":"http://x/?token=ghp_abcdefghijklmnopqrst"}'), false)
+  assert.ok(looksSecretInText('{"url":"http://x/?token=ghp_abcdefghijklmnopqrst"}') !== null)
+  assert.equal(looksSecretInText('{"port":3080,"mode":"x"}'), null)
+  assert.ok(looksSecretInText('const k = "sk-live-abcdefghijklmnopqrst"') !== null)
+
+  const root = scratch(t)
+  const source = join(root, 'pkg')
+  mkdirSync(join(source, 'lib'), { recursive: true })
+  writeFileSync(join(source, 'package.json'), '{"name":"p","version":"1.0.0"}\n')
+  writeFileSync(join(source, 'lib', 'clean.json'), '{"port":3080}\n')
+  writeFileSync(join(source, 'lib', 'leaky.json'), '{"url":"http://x/?token=ghp_abcdefghijklmnopqrst"}\n')
+
+  const out = vendorDirectory(root, { name: 'p', targetDir: source, version: '1.0.0' })
+  assert.equal(out.warnings.filter((line) => line.includes('looks like a credential')).length, 1)
+  assert.ok(out.warnings[0].includes('lib/leaky.json'))
+  // Reported, not rewritten: the file is still in the archive, byte for byte.
+  const archived = tar.readTar(gunzipSync(readFileSync(out.absolute))).entries
+  const leaky = archived.find((row) => row.path === 'package/lib/leaky.json')
+  assert.ok(leaky !== undefined, 'the file is still archived; the scan only warns')
+  assert.match(leaky.content.toString('utf8'), /ghp_abcdefghijklmnopqrst/)
+})
+
+test('finalize: two vendored tarballs are not a duplicate of each other', async (t) => {
+  const { finalizeCheck } = await import('../lib/packer.js')
+  const root = scratch(t)
+  mkdirSync(join(root, 'vendor'), { recursive: true })
+  writeFileSync(join(root, 'metadata.json'), JSON.stringify({
+    schemaVersion: 1, name: 'p', version: '1.0.0', description: 'd', platforms: ['linux-x64'],
+    dsh: { version: '>=0.2.3-0 <0.3.0' },
+  }))
+  // Two vendor specs name the same package as each other only if you resolve the
+  // ARCHIVE, and `packageNameOf` returns null for both. Keying the duplicate
+  // check on that null made a correct pack report `duplicate-plugin` against
+  // itself, so a real pack could never pass its own finalize step.
+  writeFileSync(join(root, 'plugins.txt'), [
+    './vendor/a-1.0.0.tar.gz  # 1.0.0',
+    './vendor/b-1.0.0.tar.gz  # 1.0.0',
+    '',
+  ].join('\n'))
+  const result = finalizeCheck(root)
+  assert.deepEqual(result.errors.filter((row) => row.code === 'duplicate-plugin'), [])
+
+  // The same spec twice IS a duplicate: the invariant still holds.
+  writeFileSync(join(root, 'plugins.txt'), [
+    './vendor/a-1.0.0.tar.gz  # 1.0.0',
+    './vendor/a-1.0.0.tar.gz  # 1.0.0',
+    '',
+  ].join('\n'))
+  assert.equal(finalizeCheck(root).errors.filter((row) => row.code === 'duplicate-plugin').length, 1)
 })

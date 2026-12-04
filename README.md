@@ -22,7 +22,7 @@ profile  ──pack──▶  modpack repository  ──install──▶  profil
 dsh plugin --profile web add dsh-modpack
 ```
 
-Then restart DSH. Two things appear: a **Modpack** row under Settings → General, and a `dsh-modpack`
+Then restart DSH. Two things appear: a **Modpack** page under Settings, and a `dsh-modpack`
 skill the model loads when a task mentions packing or installing an environment.
 
 ## Use
@@ -67,6 +67,7 @@ Settings → **Modpack** (a page of its own, next to Appearance and the plugin l
 | Setting | Default | Meaning |
 |---|---|---|
 | Vendor git plugins | off | Archive `git+…` dependencies as tarballs instead of keeping the URL |
+| Local directory plugins | auto | `auto` writes a published version when the local copy is provably that release, `vendor` always archives |
 | Redaction | auto | `auto` detects, `all` blanks every key that looks like a secret, `none` writes everything |
 | Save exact versions | off | Write `1.2.3` instead of `^1.2.3` into `package.json` on install |
 | Allow post-install | on | Whether `modpack_run_post_install` may run after confirming |
@@ -76,12 +77,13 @@ The page also shows what the running profile would pack (plugin count, DSH
 version, platform), fetched from `GET /api/dsh-modpack/status` — the browser has
 no `profileContext`, so those facts only exist on the Host.
 
-The five fields are declared in `lib/schema.js` and every one carries
+The six fields are declared in `lib/schema.js` and every one carries
 `.volatile()`, which is what makes them editable without restarting the plugin.
-`Config` is exported as a live binding and filled inside `apply()`: the loader
-reads `runtime.Config` the moment `apply()` returns, so a schema built
-asynchronously would arrive one tick too late and the page would silently never
-appear.
+`Config` is a live binding filled at **module load**, not inside `apply()`: the
+loader copies `plugin.Config` into `runtime.Config` when it registers the plugin
+(`vendor/cordis/src/registry.ts:326`), which happens before `apply()` is called.
+A schema assigned even synchronously inside `apply()` would arrive one step too
+late, and the page would silently never appear.
 
 ## Docs
 
