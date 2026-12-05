@@ -10,12 +10,14 @@
   them. `hasPluginManager` answered `false` on a Host that was running and
   serving, and every symptom was silent: version lookups degraded to
   `^<installed>` with a "registry unavailable" note, `modpack_registries`
-  reported `plugin manager unavailable`, and installs fell back to the foreign
-  `pnpm` path instead of the Host's rollback-protected one. Services are now
-  reachable objects with getters that re-read `ctx.get(name)` on every access,
-  which also keeps a late-composing service live. Guarded by a test that first
-  proves a spread loses the service, then proves the getter shape reaches the
-  tool.
+  reported `plugin manager unavailable`, and an install into the *running*
+  profile failed at `inspect` because the Host's plugin manager was what would
+  have done it. (An install into a *different* profile was unaffected — that path
+  drives `pnpm` directly and only needs `profileContext`, which `serviceOf` was
+  already reading correctly.) Services are now reachable objects with getters
+  that re-read `ctx.get(name)` on every access, which also keeps a
+  late-composing service live. Guarded by a test that first proves a spread
+  loses the service, then proves the getter shape reaches the tool.
 
 ## 0.3.0 — 2026-12-05
 
