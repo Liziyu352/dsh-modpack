@@ -498,6 +498,44 @@ test('config: a volatile field is read at use time, not snapshotted at startup',
   assert.equal(defaults.resolveConfig(config).snapshotDays, 30)
 })
 
+test('services: a plugin manager reachable only through ctx.get() still reaches the tools', async () => {
+  // The regression this guards is invisible: cordis serves services through a
+  // Proxy trap, not as own enumerable properties, so `{ ...ctx }` carried none
+  // of them. `hasPluginManager` then answered false, every version lookup
+  // degraded to `^<installed>`, and each pack reported success with quietly
+  // worse output. Nothing threw, so only an assertion on the wire shape catches
+  // it.
+  const { createTools } = await import('../lib/tools.js')
+  const services = {
+    pluginManager: {
+      // `hasPluginManager` requires these two, because a manager without them
+      // could be read from but never written through.
+      installBundle: async () => ({ application: 'applied' }),
+      inspect: async () => ({ status: 'refused', problem: 'not-found', reason: 'stub' }),
+      registries: async () => ({ registry: 'r', fallbackRegistries: [], resolved: [] }),
+    },
+  }
+  const viaGetOnly = {
+    get(name) {
+      if (name === 'pluginManager') return services.pluginManager
+      if (name === 'profileContext') return { name: 'web', dir: '/tmp/dsh-modpack-fixture' }
+      return undefined
+    },
+  }
+  const spread = { ...viaGetOnly }
+  assert.equal(spread.pluginManager, undefined, 'a spread must be shown to lose the service, or this test proves nothing')
+
+  // The shape lib/index.js builds: getters that re-read on every access.
+  const reachable = {
+    get pluginManager() { return viaGetOnly.get('pluginManager') },
+    get profileContext() { return viaGetOnly.get('profileContext') },
+  }
+  const tool = createTools(reachable, {}, {}).find((item) => item.name === 'modpack_registries')
+  const result = await tool.execute({}, {})
+  assert.equal(result.ok, true, `expected the registry read to succeed, got ${JSON.stringify(result)}`)
+  assert.equal(result.registry, 'r')
+})
+
 // ----------------------------------------------------------------- errors ----
 
 test('errors: a reason code is a closed set, so callers can switch on it', () => {

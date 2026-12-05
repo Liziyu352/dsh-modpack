@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.1 — 2026-12-05
+
+### Fixed
+
+- **No Host service reached the tools.** `lib/index.js` handed the tools
+  `{ ...ctx }`, but cordis serves services through a Proxy trap and prototype
+  accessors — never as own enumerable properties — so the spread carried none of
+  them. `hasPluginManager` answered `false` on a Host that was running and
+  serving, and every symptom was silent: version lookups degraded to
+  `^<installed>` with a "registry unavailable" note, `modpack_registries`
+  reported `plugin manager unavailable`, and installs fell back to the foreign
+  `pnpm` path instead of the Host's rollback-protected one. Services are now
+  reachable objects with getters that re-read `ctx.get(name)` on every access,
+  which also keeps a late-composing service live. Guarded by a test that first
+  proves a spread loses the service, then proves the getter shape reaches the
+  tool.
+
 ## 0.3.0 — 2026-12-05
 
 A `link:` dependency is no longer treated as "a directory, therefore archive it".
