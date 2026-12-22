@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.3 — 2026-12-22
+
+### Fixed
+
+- **`modpack_pack` died with `cannot get property "pluginManager" without inject` on
+  the running Host.** Cordis resolves the property form by walking up the fiber
+  tree only (`locate()`, `vendor/cordis/src/reflect.ts`); the plugin-manager bundle
+  and this plugin are SIBLING fibers under the loader, so the walk cannot see
+  the service and the proxy trap THROWS instead of returning undefined —
+  reproduced against the vendored cordis. 0.3.2's `serviceOf` probed the
+  property first, so the throw escaped before the `ctx.get()` fallback ran and
+  surfaced as `reason: internal` at tool-call time. The probe now tolerates the
+  throw and falls through to the root reflect store: strict `ctx.get(name)`
+  first, loose `ctx.get(name, false)` as a last resort (the latter also covers a
+  provider that is still starting or mid-dispose). Verified end-to-end against
+  the real vendored cordis with a sibling-fiber topology; guarded by a test
+  whose proxy mock is first shown to throw like the real trap.
+
 ## 0.3.2 — 2026-12-22
 
 ### Fixed

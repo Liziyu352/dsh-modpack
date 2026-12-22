@@ -536,6 +536,49 @@ test('services: a plugin manager reachable only through ctx.get() still reaches 
   assert.equal(result.registry, 'r')
 })
 
+test('services: a cordis sibling-fiber context (property access throws) still reaches the tools', async () => {
+  // In the running Host the plugin-manager bundle and this plugin are SIBLING
+  // fibers under the loader. Cordis resolves ctx.<name> by walking up the fiber
+  // tree only, cannot see the sibling, and THROWS `cannot get property
+  // "pluginManager" without inject` instead of returning undefined — reproduced
+  // against the vendored cordis (deepseek-harness/vendor/cordis). 0.3.2 probed
+  // the property first, so modpack_pack died with reason "internal" before the
+  // ctx.get() fallback ever ran. This proxy mimics that trap exactly.
+  const { createTools } = await import('../lib/tools.js')
+  const { servicesOf } = await import('../lib/index.js')
+  const store = {
+    pluginManager: {
+      installBundle: async () => ({ application: 'applied' }),
+      inspect: async () => ({ status: 'refused', problem: 'not-found', reason: 'stub' }),
+      registries: async () => ({ registry: 'sibling', fallbackRegistries: [], resolved: [] }),
+    },
+    profileContext: { name: 'web', dir: '/tmp/dsh-modpack-fixture' },
+  }
+  const siblingCtx = new Proxy({}, {
+    get(target, prop) {
+      if (prop === 'get') {
+        return (name) => {
+          if (typeof name !== 'string' || !(name in store)) return undefined
+          return store[name]
+        }
+      }
+      if (prop in target) return target[prop]
+      throw new Error(`cannot get property "${String(prop)}" without inject`)
+    },
+  })
+  assert.throws(
+    () => siblingCtx.pluginManager,
+    /without inject/,
+    'the mock must be shown to throw like the real trap, or this test proves nothing',
+  )
+
+  const tools = createTools(servicesOf(siblingCtx), {}, {})
+  const tool = tools.find((item) => item.name === 'modpack_registries')
+  const result = await tool.execute({}, {})
+  assert.equal(result.ok, true, `expected the registry read to succeed, got ${JSON.stringify(result)}`)
+  assert.equal(result.registry, 'sibling')
+})
+
 // ----------------------------------------------------------------- errors ----
 
 test('errors: a reason code is a closed set, so callers can switch on it', () => {
