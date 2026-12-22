@@ -80,6 +80,8 @@
         saveExactHint: '关闭（默认）：写整合包的版本范围，之后还能 dsh plugin update。开启：写确定的版本。',
         allowPostInstallTitle: '允许执行 post-install 脚本',
         allowPostInstallHint: '关闭：即使被要求也拒绝执行。开启：把脚本内容给用户看过之后可以执行。',
+        opsCatalogTitle: '为 ops-ptc 预设接入工具目录',
+        opsCatalogHint: '开启（默认）：把 15 个工具写成 $DSH_HOME/catalogs/dsh-modpack.json，并在 ops-ptc 未配置工具目录时把它指向该文件。关闭：不写目录，ops-ptc 会话里这些工具会被隐藏。',
         snapshotDaysTitle: '快照保留天数',
         snapshotDaysHint: '安装前自动给 Profile 做快照；超过这个天数的旧快照会被清理。',
         redactAuto: 'auto — 抹掉像密钥的值',
@@ -125,6 +127,8 @@
         saveExactHint: 'Off (default): the pack\'s version range is written, so `dsh plugin update` still moves. On: the exact version is written.',
         allowPostInstallTitle: 'Allow post-install scripts',
         allowPostInstallHint: 'Off: execution is refused even when asked. On: it may run, after the script contents have been shown.',
+        opsCatalogTitle: 'Feed the ops-ptc preset tool catalog',
+        opsCatalogHint: 'On (default): writes the 15 tools to $DSH_HOME/catalogs/dsh-modpack.json and points ops-ptc at it when no catalog is set. Off: nothing is written and these tools stay hidden in ops-ptc sessions.',
         snapshotDaysTitle: 'Keep snapshots for (days)',
         snapshotDaysHint: 'A snapshot is taken before every install; older ones are pruned past this age.',
         redactAuto: 'auto — strip secret-looking values',
@@ -162,6 +166,7 @@
         { key: 'redact', kind: 'choice', options: ['auto', 'all', 'none'], titleKey: 'redactTitle', hintKey: 'redactHint' },
         { key: 'saveExact', kind: 'boolean', titleKey: 'saveExactTitle', hintKey: 'saveExactHint' },
         { key: 'allowPostInstall', kind: 'boolean', titleKey: 'allowPostInstallTitle', hintKey: 'allowPostInstallHint' },
+        { key: 'opsCatalog', kind: 'boolean', titleKey: 'opsCatalogTitle', hintKey: 'opsCatalogHint' },
         { key: 'snapshotDays', kind: 'number', min: 1, titleKey: 'snapshotDaysTitle', hintKey: 'snapshotDaysHint' },
       ]
 

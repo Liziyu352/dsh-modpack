@@ -185,7 +185,7 @@ async function run(api, options) {
   }
 }
 
-const DEFAULT_VALUE = { vendorGit: false, redact: 'auto', saveExact: false, allowPostInstall: true, snapshotDays: 30 }
+const DEFAULT_VALUE = { vendorGit: false, redact: 'auto', saveExact: false, allowPostInstall: true, opsCatalog: true, snapshotDays: 30 }
 
 test('settings: the bundle id equals the package name, and require is react-only', { skip: react === undefined && 'react is not resolvable from this machine' }, async () => {
   const { registration, requires } = await loadClient()

@@ -366,3 +366,33 @@ export const DEFAULTS = { ... }
 ```
 
 **不 import 任何 `@deepseek-ai/*`**（决策 D1）。
+
+## 8. `ops-ptc` 预设的工具目录接入（`lib/ops-catalog.js`）
+
+**问题**：`dsh-ops` 的 `ops-ptc` 预设装了一条 surface lock，把「既不是 `ops_`
+名字、也不是宿主官方文件工具、又没有 v2 目录条目」的第三方 host 工具全部从
+模型工具面藏起来（单一权威依据：dsh-ops `docs/动态工具目录.md`「作用域锁」）。
+用户在 ops-ptc 会话里看到的就是"插件工具不存在"——不是工具没注册，是锁住了。
+
+**做法**（与 `dsh-chat-cleaner` 用同一套公开机制）：
+
+1. `catalogDocument()` 生成 15 条 `kind: "host"`、`target` = 真实工具名的 v2
+   目录，原子写入 `$DSH_HOME/catalogs/dsh-modpack.json`（自己的命名空间，绝不
+   写向导默认的 `ops-tools.user.json`）。
+2. 仅当 `settings.describe()` 的 `dsh-ops` 行里 `ops-ptc.toolIndexFile` 为空时，
+   用 `settings.update('dsh-ops', { 'ops-ptc': { toolIndexFile: 'catalogs/dsh-modpack.json' } })`
+   把它指过去——这正是 dsh-ops 官方目录向导走的那条公开路径。已配置成别的文件
+   时绝不抢占，只提示合并。
+3. 关闭方式：设置页的 `opsCatalog` 开关（默认开），或把 `toolIndexFile` 改回去。
+
+**约束**（写入前自检，不合规直接抛，不留半份烂目录）：`id` / `target` 符合
+`^[a-z][a-z0-9._-]{0,63}$` 且 target 不是 `run_code` 或 `ops_*` 前缀；`name` ≤ 80、
+`description` ≤ 96，单行可打印且无首尾空白；文件写入用临时文件 + rename + realpath
+边界复核。
+
+**代价（hack H13，`v1-09 §10`）**：改写了另一个插件（`dsh-ops`）的配置命名空间
+并往用户 DSH home 写一个目录文件；被否决的替代方案是让用户手写 YAML（违背
+"装好即用"）或把工具改挂 `/api` 路由绕开工具面权限（绕开宿主权限边界）。
+
+**测试**：`test/run.mjs` 的 `ops-catalog:` 两条——登记工具清单与目录条目一一对应；
+写目录 + 仅认领未配置的 `ops-ptc` 行、不抢别人的、`opsCatalog: false` 时连文件都不写。

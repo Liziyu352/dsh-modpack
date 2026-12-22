@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.2 — 2026-12-22
+
+### Fixed
+
+- **`ops-ptc` sessions could not see the tools.** That preset's surface lock in
+  `dsh-ops` hides third-party host tools from the model until each one appears
+  in a v2 tool catalog; the plugin now writes its own
+  `$DSH_HOME/catalogs/dsh-modpack.json` (15 `kind: host` entries) and, only when
+  `dsh-ops`'s `ops-ptc.toolIndexFile` is still unset, points that key at the
+  file through `settings.update`. An existing value is never overwritten.
+
+### Added
+
+- The `opsCatalog` setting (default on) that turns the catalog integration off.
+- `docs/v1-08-tools-skill.md` §8 and hack H13 in `docs/v1-09-plan.md`.
+
 ## 0.3.1 — 2026-12-05
 
 ### Fixed

@@ -293,3 +293,4 @@ test/fixtures/
 | H10 | 用 `git HEAD == 远程 gitHead` + 工作树干净，**代理**"本地副本与已发布版本内容等价" | 逐文件哈希比对要先下载并解包 npm tarball，v1 不值；代价是"作者本地 dirty 但内容恰好与远程一致"时会被判成 vendor——多打一次包，**没有正确性损失**，因为默认方向本来就是 vendor | `v1-10 §4.4` |
 | H11 | vendor tarball 的每个成员 mtime 钉成常量 `499162500` | 不钉就会用 `Date.now()`，同一份源码两次打包字节不同（实测 43 个成员 mtime 全变），git 里变成无法审阅的二进制 diff，也无法用 sha256 自证产物身份。npm 自己也把 mtime 钉死 | `v1-10 §3.6` |
 | H12 | vendor 时用**文件名黑名单** + **内容正则**两道检查，且都只报不改 | 黑名单漏得掉改名后的凭据（`config.json` 里带 token），内容正则会误报（一条测试用的假 key 也会被点名）。两者都只 warn：改源码可能弄坏插件，而"悄悄改动过的文件"比"被点名的文件"更难信任 | `v1-10 §5.3` |
+| H13 | 往 `$DSH_HOME/catalogs/` 写自己的 v2 工具目录，并只在 `ops-ptc.toolIndexFile` 未配置时经 `settings.update('dsh-ops', …)` 认领它 | `ops-ptc` 预设的 surface lock 藏起第三方工具，v2 目录条目是重新可达的唯一途径（dsh-ops `docs/动态工具目录.md`）。代价是动了另一个插件的配置命名空间；不抢占已有配置，关闭开关在设置页 | `v1-08 §8` |

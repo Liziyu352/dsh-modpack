@@ -71,13 +71,21 @@ Settings → **Modpack** (a page of its own, next to Appearance and the plugin l
 | Redaction | auto | `auto` detects, `all` blanks every key that looks like a secret, `none` writes everything |
 | Save exact versions | off | Write `1.2.3` instead of `^1.2.3` into `package.json` on install |
 | Allow post-install | on | Whether `modpack_run_post_install` may run after confirming |
+| `ops-ptc` catalog | on | Publish a v2 tool catalog so these tools stay visible in `ops-ptc` sessions |
 | Snapshot retention | 30 | Days before old snapshots are pruned |
 
 The page also shows what the running profile would pack (plugin count, DSH
 version, platform), fetched from `GET /api/dsh-modpack/status` — the browser has
 no `profileContext`, so those facts only exist on the Host.
 
-The six fields are declared in `lib/schema.js` and every one carries
+**`ops-ptc` sessions:** that preset's surface lock hides third-party tools from
+the model until they appear in a dsh-ops v2 tool catalog. With `opsCatalog` on
+(the default) the plugin writes `$DSH_HOME/catalogs/dsh-modpack.json` and, only
+if `dsh-ops`'s `ops-ptc.toolIndexFile` is still unset, points that key at the
+file through `settings.update`. An existing value is never overwritten. See
+[`docs/v1-08-tools-skill.md`](docs/v1-08-tools-skill.md) §8.
+
+The seven fields are declared in `lib/schema.js` and every one carries
 `.volatile()`, which is what makes them editable without restarting the plugin.
 `Config` is a live binding filled at **module load**, not inside `apply()`: the
 loader copies `plugin.Config` into `runtime.Config` when it registers the plugin

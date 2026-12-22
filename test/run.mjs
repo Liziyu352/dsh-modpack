@@ -1191,3 +1191,74 @@ test('finalize: two vendored tarballs are not a duplicate of each other', async 
   ].join('\n'))
   assert.equal(finalizeCheck(root).errors.filter((row) => row.code === 'duplicate-plugin').length, 1)
 })
+
+
+// ------------------------------------------------------------ ops-catalog ----
+
+test('ops-catalog: every registered tool has one v2 host entry with a valid target', async () => {
+  // ops-ptc's surface lock only un-hides a third-party tool when a v2 catalog
+  // entry names its target (dsh-ops docs/动态工具目录.md). A tool added to
+  // lib/tools.js without its catalog row would exist on every other preset and
+  // silently vanish on ops-ptc, so the two lists are compared here.
+  const { catalogDocument, catalogEntries, CATALOG_TOOLS } = await import('../lib/ops-catalog.js')
+  const { createTools } = await import('../lib/tools.js')
+  const definitions = createTools(
+    { profileContext: { name: 'test', dir: '/tmp', home: '/tmp', installAnchor: undefined, version: '0.2.3' } },
+    defaults.DEFAULTS,
+  )
+  assert.deepEqual([...CATALOG_TOOLS].sort(), definitions.map((tool) => tool.name).sort())
+
+  const document = JSON.parse(catalogDocument())
+  assert.equal(document.version, 2)
+  assert.equal(document.tools.length, definitions.length)
+  const ids = new Set()
+  for (const entry of catalogEntries()) {
+    assert.equal(entry.kind, 'host')
+    assert.equal(entry.target, entry.id)
+    assert.ok(entry.id.length <= 64)
+    assert.ok(entry.name.length <= 80)
+    assert.ok(entry.description.length <= 96)
+    assert.ok(!ids.has(entry.id), `duplicate catalog id: ${entry.id}`)
+    ids.add(entry.id)
+  }
+})
+
+test('ops-catalog: writes its own catalog and only claims an unset ops-ptc row', async (t) => {
+  const { ensureOpsCatalog, CATALOG_RELATIVE, catalogDocument } = await import('../lib/ops-catalog.js')
+  const root = scratch(t)
+  const updates = []
+  let described = []
+  const ctx = {
+    settings: {
+      describe: () => described,
+      update: async (ns, patch) => { updates.push({ ns, patch }) },
+    },
+  }
+
+  const first = await ensureOpsCatalog({ ctx, home: root })
+  assert.equal(first.written, true)
+  assert.equal(first.configured, true)
+  assert.equal(readFileSync(join(root, CATALOG_RELATIVE), 'utf8'), catalogDocument())
+  assert.deepEqual(updates, [{ ns: 'dsh-ops', patch: { 'ops-ptc': { toolIndexFile: CATALOG_RELATIVE } } }])
+
+  // Already configured and the file is current: no write, no update.
+  described = [{ ns: 'dsh-ops', value: { 'ops-ptc': { toolIndexFile: CATALOG_RELATIVE } } }]
+  updates.length = 0
+  const second = await ensureOpsCatalog({ ctx, home: root })
+  assert.equal(second.written, false)
+  assert.equal(second.configured, true)
+  assert.equal(updates.length, 0)
+
+  // A foreign catalog is never taken over — that file belongs to the user.
+  described = [{ ns: 'dsh-ops', value: { 'ops-ptc': { toolIndexFile: 'ops-tools.user.json' } } }]
+  const third = await ensureOpsCatalog({ ctx, home: root })
+  assert.equal(third.configured, false)
+  assert.match(third.note ?? '', /already points at/)
+  assert.equal(updates.length, 0)
+
+  // Disabled by config: not even written.
+  const offRoot = scratch(t)
+  const off = await ensureOpsCatalog({ ctx, home: offRoot, config: { opsCatalog: false } })
+  assert.equal(off.note, 'opsCatalog disabled by config')
+  assert.equal(fsx.isFile(join(offRoot, CATALOG_RELATIVE)), false)
+})
