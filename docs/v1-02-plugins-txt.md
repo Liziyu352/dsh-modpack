@@ -120,41 +120,25 @@ packer **默认**这样导出，理由：git 源公开可获取、commit 定死�
 ## 4. 解析算法（伪代码）
 
 ```js
-export function parsePluginsTxt(text) {
-  const out = []
-  const errors = []
-  const lines = text.split('\n')
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i].replace(/\r$/, '')
-    const line = raw.trim()
-    if (line === '') continue
-    if (line.startsWith('#')) continue          // 整行注释
-
-    const m = /^(.+?)\s+#\s*(.*)$/.exec(line)
-    const spec = (m ? m[1] : line).trim()
-    const exact = m ? m[2].trim() : ''
-
-    if (spec === '') { errors.push({ line: i + 1, code: 'empty-spec' }); continue }
-    if (/\s/.test(spec)) { errors.push({ line: i + 1, code: 'spec-has-space', spec }); continue }
-
-    out.push({
-      line: i + 1,
-      spec,                     // 原样，喂给 pnpm
-      name: packageNameOf(spec),// 去掉 range / 路径 / git 锚点后的包名
-      exact,                    // 可能为空串
-      vendor: spec.startsWith('./vendor/'),
-      git: /^git\+|\.git#/.test(spec),
-    })
-  }
-  return { plugins: out, errors }
-}
-
-/** 'dsh-mnemon@^0.5.0' -> 'dsh-mnemon'
- *  '@a/b@1.0.0'         -> '@a/b'
- *  'git+https://x/y.git#abc' -> 'y'（取 repo basename，去 .git 与 #fragment）
- *  './vendor/x-1.0.0.tar.gz' -> null（文件名不是包名，见下） */
-export function packageNameOf(spec) { /* 见实现 */ }
+// 真实实现见 lib/plugins-txt.js（v1.1 修正后的算法，此处是行为摘要）：
+//
+// 1. 空行与整行 `#` 注释跳过。
+// 2. 从行尾向行首扫描，取**最后一个**前面是空白的 `#` 作为 pin 分隔符
+//    （H3 决策：git spec 与 tarball URL 自带不带空白的 `#fragment`，
+//    `line.split('#')` 会把它们吃掉）。
+// 3. spec 部分交给 classifySpec 分型：path / tarball / git / registry。
+//    registry spec 的 range **允许含空白**（`pkg@>=1.0.0 <2.0.0`，npm
+//    以单个 argv 接收；DSH 自己的 engines 范围同形）。
+// 4. pin 必须是单 token 且只含 [A-Za-z0-9.+-]。
+// 5. registry spec 无 pin → warning（安装期解析 range）。
+parsePluginsTxt(text)  // → { plugins: [{ lineNo, kind, spec, pin? }], warnings, errors }
 ```
+
+**v1.1 修正记录**：早期草案用惰性正则 `/^(.+?)\s+#\s*(.*)$/` 拆行并对 spec 里任何空白报
+`spec-has-space`。这在真机上产生了两个后果：packer 写出的多比较器 range
+（`pkg@>=0.2.3-alpha.3 <0.4.0`）被 finalize 判非法，而走共享解析器的 inspect 判同一文件合法——
+同一清单两份结论（2026-12-22 黑盒验收实录，7 行误报）。finalize 现在与 installer 共用
+`lib/plugins-txt.js` 的解析器；空白只对非 registry shape 报错。
 
 **关于返回 `null` 的两种情形（v1.1 修正）**：
 
@@ -193,7 +177,7 @@ export function formatPluginsTxt(entries) {
 
 | # | 规则 | 违反 |
 |---|---|---|
-| P1 | 每个 `<spec>` 非空、无空白 | `spec-has-space` |
+| P1 | 每个 `<spec>` 非空；registry spec 的 range 允许含空白（npm 接受），其余 shape 必须单 token | `spec-has-space`（仅非 registry） |
 | P2 | `name` 能解析出来 | `unparsable-spec` |
 | P3 | `exact` 若非空必须是合法 SemVer | `bad-version` |
 | P4 | `<spec>` 里的 range 若非空必须是合法 SemVer range | `bad-range` |

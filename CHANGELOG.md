@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.4 — 2026-12-22
+
+### Fixed
+
+- **`modpack_finalize` and `modpack_inspect` disagreed about the same
+  `plugins.txt`.** finalize validated lines with its own lazy regex
+  (`/^(.+?)\s+#\s*(.*)$/`) and flagged any whitespace in the spec as
+  `spec-has-space`, while the shared parser (`lib/plugins-txt.js`, decision H3)
+  deliberately accepts a multi-comparator range — `pkg@>=1.0.0 <2.0.0` is one
+  argv for npm, the packer writes it, and DSH's own engines ranges share the
+  shape. The black-box acceptance hit the split verdict: 7 lines flagged as
+  `spec-has-space` by finalize, `ok: true` from inspect on the same file.
+  finalize now validates through the shared parser; whitespace stays an error
+  only for non-registry shapes (path / git / tarball), where it means the line
+  was mis-split rather than written. `finalizeCheck` on the real acceptance
+  pack (`/home/liziyu352/dsh-pack-handoff`) went from 7 errors to none.
+  docs/v1-02 §4/§6 updated to the shipped grammar.
+
 ## 0.3.3 — 2026-12-22
 
 ### Fixed

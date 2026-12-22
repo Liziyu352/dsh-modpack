@@ -1235,6 +1235,39 @@ test('finalize: two vendored tarballs are not a duplicate of each other', async 
   assert.equal(finalizeCheck(root).errors.filter((row) => row.code === 'duplicate-plugin').length, 1)
 })
 
+test('finalize: a registry range with spaces is valid, and one outside a range is not', async (t) => {
+  const { finalizeCheck } = await import('../lib/packer.js')
+  const root = scratch(t)
+  mkdirSync(join(root, 'vendor'), { recursive: true })
+  writeFileSync(join(root, 'metadata.json'), JSON.stringify({
+    schemaVersion: 1, name: 'p', version: '1.0.0', description: 'd', platforms: ['linux-x64'],
+    dsh: { version: '>=0.2.3-0 <0.3.0' },
+  }))
+  writeFileSync(join(root, 'vendor/a-1.0.0.tar.gz'), 'x')
+  // The packer writes multi-comparator ranges as `pkg@>=a <b`, npm accepts the
+  // space as one argv, and the shared parser reads the pin off the LAST
+  // whitespace-preceded '#'. finalize used its own lazy regex and flagged
+  // exactly these lines while modpack_inspect accepted the same file — the
+  // black-box acceptance ran into the split verdict (7x spec-has-space vs ok).
+  writeFileSync(join(root, 'plugins.txt'), [
+    '@deepseek-ai/dsh-client-ui-sidechat@>=0.2.3-alpha.3 <0.4.0  # 0.2.3-alpha.3',
+    'dsh-remote@>=1.6.10 <3.0.0  # 1.6.10',
+    './vendor/a-1.0.0.tar.gz  # 1.0.0',
+    '',
+  ].join('\n'))
+  const result = finalizeCheck(root)
+  assert.deepEqual(result.errors, [], `expected the space ranges to validate, got ${JSON.stringify(result.errors)}`)
+
+  // The check still bites where it should: whitespace in a NON-registry spec
+  // means the line was mis-split, not written.
+  writeFileSync(join(root, 'plugins.txt'), [
+    './vendor/has space.tar.gz  # 1.0.0',
+    '',
+  ].join('\n'))
+  const flagged = finalizeCheck(root)
+  assert.equal(flagged.errors.some((row) => row.code === 'spec-has-space'), true, 'a space inside a path spec must stay an error')
+})
+
 
 // ------------------------------------------------------------ ops-catalog ----
 
