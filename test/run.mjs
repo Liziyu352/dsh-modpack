@@ -33,7 +33,7 @@ import * as profile from '../lib/profile.js'
 import * as configMerge from '../lib/config-merge.js'
 import * as defaults from '../lib/defaults.js'
 import * as errors from '../lib/errors.js'
-import { planPlugins, buildMetadata, dshRangeOf, platformOf } from '../lib/packer.js'
+import { planPlugins, buildMetadata, dshRangeOf, platformOf, writeModpack } from '../lib/packer.js'
 
 /** A scratch directory that is removed even when a test throws. */
 function scratch(t) {
@@ -1266,6 +1266,38 @@ test('finalize: a registry range with spaces is valid, and one outside a range i
   ].join('\n'))
   const flagged = finalizeCheck(root)
   assert.equal(flagged.errors.some((row) => row.code === 'spec-has-space'), true, 'a space inside a path spec must stay an error')
+})
+
+test('pack: a re-pack removes vendor tarballs the new manifest no longer references', async (t) => {
+  // The pack target is reused (docs/v1-06 §10) and the backup keeps the old
+  // pack recoverable, but tarballs the new plugins.txt does not name would
+  // otherwise sit in vendor/ forever — a real re-pack of the web profile left
+  // three of them behind.
+  const dir = scratch(t)
+  mkdirSync(join(dir, 'vendor'), { recursive: true })
+  writeFileSync(join(dir, 'vendor', 'old-1.0.0.tar.gz'), 'old')
+  writeFileSync(join(dir, 'vendor', 'keep-2.0.0.tar.gz'), 'keep')
+  writeFileSync(join(dir, 'vendor', 'notes.txt'), 'not a tarball')
+  const metadata = buildMetadata({
+    name: 'repack-test',
+    author: 'Tester',
+    description: 'repack cleanup',
+    dshVersion: '0.3.0',
+    platforms: ['linux-x64'],
+  })
+  const result = writeModpack({
+    root: dir,
+    name: 'repack-test',
+    dshVersion: '0.3.0',
+    rows: [{ spec: './vendor/keep-2.0.0.tar.gz', pin: '2.0.0', shape: 'vendor', source: './' }],
+    files: new Map(),
+    metadata,
+  })
+  assert.equal(fsx.isFile(join(dir, 'vendor', 'keep-2.0.0.tar.gz')), true, 'referenced tarball stays')
+  assert.equal(fsx.isFile(join(dir, 'vendor', 'old-1.0.0.tar.gz')), false, 'unreferenced tarball removed')
+  assert.equal(fsx.isFile(join(dir, 'vendor', 'notes.txt')), true, 'non-tarball files are not touched')
+  const codes = result.warnings.map((warning) => warning.code)
+  assert.equal(codes.includes('stale-vendor-removed'), true, `warnings: ${JSON.stringify(result.warnings)}`)
 })
 
 

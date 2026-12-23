@@ -347,6 +347,7 @@ modpack_install root=<本地路径>
 | 目标目录非空且不含 `metadata.json` | `abort('not-empty')` —— 不覆盖别人的仓库 |
 | 目标目录含 `metadata.json` 且 `name` 不同 | `abort('name-mismatch')` |
 | 目标目录含 `metadata.json` 且 `name` 相同 | **覆盖**（这是重新打包），但先备份到 `.dsh-modpack-tmp/backup-<ts>/` |
+| 重新打包后 `vendor/` 里残留旧 tarball | 新 `plugins.txt` 不再引用的 `*.tar.gz` 一并删除（`stale-vendor-removed`）；非 tarball 文件不动 |
 | 打包中被打断 | 就地留下半成品 + `.dsh-modpack-tmp/`；**不自动清理**（用户可能想救） |
 | npm registry 不可达 | 该插件 range 退化为 `^<exact>` + `warn`；不 abort |
 

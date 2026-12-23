@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.5 — 2026-12-23
+
+### Fixed
+
+- A re-pack no longer leaves stale tarballs in `vendor/`: after the backup, any
+  `*.tar.gz` the new `plugins.txt` does not reference is removed
+  (`stale-vendor-removed` warning). Caught on a real re-pack of the web
+  profile, where three superseded tarballs from earlier runs survived.
+
 ## 0.3.4 — 2026-12-22
 
 ### Fixed
