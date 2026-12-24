@@ -8,6 +8,10 @@
   `*.tar.gz` the new `plugins.txt` does not reference is removed
   (`stale-vendor-removed` warning). Caught on a real re-pack of the web
   profile, where three superseded tarballs from earlier runs survived.
+- The generated pack README now states what a pack does not contain (user
+  data, `~/.mnemon`, session history — never archived), and only mentions
+  `post-install/` when the pack actually ships one; the unconditional pointer
+  made a reader believe the pack's post-install was "a skeleton".
 
 ## 0.3.4 — 2026-12-22
 
