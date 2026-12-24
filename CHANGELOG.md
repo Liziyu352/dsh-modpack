@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6 — 2026-12-24
+
+- finalize: a plain https tarball-URL row (a plugin installed from a release URL) no longer reports `unparsable-spec`; file-shaped specs dedup on the spec itself, same rule as vendor rows.
+
 ## 0.3.5 — 2026-12-23
 
 ### Fixed

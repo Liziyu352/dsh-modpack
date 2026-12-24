@@ -1268,6 +1268,37 @@ test('finalize: a registry range with spaces is valid, and one outside a range i
   assert.equal(flagged.errors.some((row) => row.code === 'spec-has-space'), true, 'a space inside a path spec must stay an error')
 })
 
+test('finalize: a tarball-URL row is not flagged unparsable-spec', async (t) => {
+  const { finalizeCheck } = await import('../lib/packer.js')
+  const root = scratch(t)
+  mkdirSync(join(root, 'vendor'), { recursive: true })
+  writeFileSync(join(root, 'metadata.json'), JSON.stringify({
+    schemaVersion: 1, name: 'p', version: '1.0.0', description: 'd', platforms: ['linux-x64'],
+    dsh: { version: '>=0.2.3-0 <0.3.0' },
+  }))
+  // A plugin installed from a release URL ships in the manifest as a plain
+  // https tarball spec. packageNameOf answers null for anything that is not a
+  // registry/git spec, and finalize treated every null outside ./vendor/ as
+  // unparsable — a real pack could not pass its own finalize step the moment
+  // one such plugin existed (found while re-packing the handoff pack, whose
+  // newest manifest row is exactly that shape).
+  writeFileSync(join(root, 'plugins.txt'), [
+    'https://github.com/dream-office/dsh-cross-workspace/releases/download/v1.0.0/dsh-cross-workspace-1.0.0.tgz  # 1.0.0',
+    './vendor/a-1.0.0.tar.gz  # 1.0.0',
+    '',
+  ].join('\n'))
+  const result = finalizeCheck(root)
+  assert.deepEqual(result.errors.filter((row) => row.code === 'unparsable-spec'), [])
+
+  // Two different URL specs are file names, not two installs of one package.
+  writeFileSync(join(root, 'plugins.txt'), [
+    'https://example.com/a-1.0.0.tgz  # 1.0.0',
+    'https://example.com/b-1.0.0.tgz  # 1.0.0',
+    '',
+  ].join('\n'))
+  assert.deepEqual(finalizeCheck(root).errors.filter((row) => row.code === 'duplicate-plugin'), [])
+})
+
 test('pack: a re-pack removes vendor tarballs the new manifest no longer references', async (t) => {
   // The pack target is reused (docs/v1-06 §10) and the backup keeps the old
   // pack recoverable, but tarballs the new plugins.txt does not name would
