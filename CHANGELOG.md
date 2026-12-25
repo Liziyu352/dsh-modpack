@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.3.8 — 2026-12-25 — 审计组①：六个静默失效修复
+
+对照 t-a80d2ccb 审计逐条实施；每条都有回归测试钉住（test/run.mjs 74/74）。
+
+### Fixed
+
+- **vendorGit 全链路生效**：`resolvePluginSpec` 的 git 分支此前从不读
+  `vendorGit`，打包层也从未传入——配置和参数写了也没用。现在 git 依赖在
+  `vendorGit: true` 时归档安装目录（`entry.dir`，与 pin 指向同一份构建），
+  `plugins.txt` 写 `./vendor/<name>-<version>.tar.gz`；默认仍保 URL
+  （决策 D5）。参数覆盖配置，配置兜底参数——设置页写的值真正生效。
+- **linkMode 配置兜底**：`modpack_pack` 此前只读 `args.linkMode`，设置页
+  写入的 `linkMode` 被无视。现在 `args.linkMode ?? config.linkMode ?? 'auto'`；
+  `vendor` 模式跳过 registry 探测并在结果里体现（links 为空）。
+- **saveExact 传入安装器**：工具层一直有配置回退，但 installer 的 native
+  路径硬编码 `exact: false`、foreign 路径从不传——设置写了也无效。两条
+  路径现在都按 `options.saveExact` 走（registry.js 的契约本就支持）。
+- **snapshotDays 配置兜底**：`modpack_install` 的快照清理此前只在显式传参
+  时发生；现在无参数时按 `config.snapshotDays` 清理。
+- **modpack_pack_metadata 从包文件计数并保留身份字段**：counts 此前读当前
+  机器的 profile、configured/vendored/postInstall 硬编码 0，重生成会把平台
+  列表收窄成打包机的单个平台。现在 plugins.txt/cordis-patch/vendor/post-install
+  从包目录数出来；author/description/license/repo/version/platforms/
+  linkResolutions/variables/createdAt 在未显式覆盖时保留，updatedAt 重写。
+  新增可选 `variables` 参数（两处工具都有）。
+- **uninstall 的 dryRun 真正零写入**：此前 dry run 也执行 takeSnapshot，
+  留下一个用户从未要求的快照目录；返回值还引用不存在的路径。现在 dry run
+  不建快照，nextSteps 说明「什么都没写」。
+
+### Added
+
+- 回归测试 4 条：git 依赖在 vendorGit 参数/配置下归档且默认保 URL；配置的
+  linkMode 在无参数时决策（vendor 跳过探测）；pack_metadata 计数与身份保留；
+  uninstall dryRun 零写入。
+
 ## 0.3.7 — 2026-12-25 — DSH 0.4.0 适配：engines.dsh 更新为实测范围
 
 - `engines.dsh` 从 `>=0.2.3-0 <0.3.0` 更新为 `>=0.2.3-0 <0.3.0-0 || >=0.4.0-alpha.1 <0.5.0-0`。DSH 启动检查用 `semver.satisfies(version, range, { includePrerelease: true })`（app-boot `plugin-compatibility.ts:52`）；0.3.x 从未实测，显式排除。

@@ -676,6 +676,174 @@ test('pack: the tarball named in plugins.txt is the one that was written', async
   assert.equal(inspected.ok, true, JSON.stringify(inspected.errors))
 })
 
+const GIT_COMMIT = 'a'.repeat(40)
+
+test('pack: vendorGit archives a git dependency instead of keeping its URL', async (t) => {
+  // The default keeps the URL (decision D5). `vendorGit` flips it — and the
+  // setting backs the argument: the settings page writes `vendorGit`, so a
+  // pack built without passing the flag must still archive when the
+  // configuration says so (audit #35 ①: the flag existed but resolvePluginSpec
+  // never read it, and the git branch never archived).
+  const profile = makeProfile(t, { 'dsh-git-one': `git+https://example.invalid/dsh-git-one.git#${GIT_COMMIT}`, keep: '^1.0.0' })
+  // makeProfile stamps version 1.0.0 for non-semver specs; give the installed
+  // copy a version worth naming in a tarball.
+  writeFileSync(join(profile, 'node_modules', 'dsh-git-one', 'package.json'), JSON.stringify({
+    name: 'dsh-git-one',
+    version: '3.2.1',
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  const root = join(scratch(t), 'out')
+
+  const { createTools } = await import('../lib/tools.js')
+  const base = { profileContext: { name: 'test', dir: profile, home: dirname(profile), installAnchor: undefined, version: '0.2.3' } }
+  const pack = async (config) => {
+    const out = join(scratch(t), `out-${Math.random().toString(36).slice(2, 8)}`)
+    const tools = createTools(base, config)
+    const result = await tools.find((tool) => tool.name === 'modpack_pack')
+      .execute({ root: out, name: 'git-pack', description: 'd', author: 'a' }, {})
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { tools, result, out }
+  }
+
+  // Explicit argument archives.
+  const archived = await pack(defaults.DEFAULTS)
+  const argResult = await archived.tools.find((tool) => tool.name === 'modpack_pack')
+    .execute({ root, name: 'git-pack', description: 'd', author: 'a', vendorGit: true }, {})
+  assert.equal(argResult.ok, true, argResult.error)
+  const lines = pluginsTxt.parse(readFileSync(join(root, 'plugins.txt'), 'utf8')).plugins
+  const vendored = lines.find((line) => line.spec.startsWith('./vendor/'))
+  assert.ok(vendored, `vendorGit must archive the git entry; got ${JSON.stringify(lines.map((row) => row.spec))}`)
+  assert.equal(vendored.spec, './vendor/dsh-git-one-3.2.1.tar.gz')
+  const onDisk = fsx.listFiles(join(root, 'vendor')).map((entry) => `./vendor/${entry.path}`)
+  assert.ok(onDisk.includes(vendored.spec), `${vendored.spec} is not in ${JSON.stringify(onDisk)}`)
+  assert.equal(argResult.vendored, 1, JSON.stringify(argResult))
+  const inspected = await archived.tools.find((tool) => tool.name === 'modpack_inspect').execute({ root }, {})
+  assert.equal(inspected.ok, true, JSON.stringify(inspected.errors))
+
+  // Without the flag the URL survives, commit and all.
+  const kept = pluginsTxt.parse(readFileSync(join(archived.out, 'plugins.txt'), 'utf8')).plugins
+  assert.ok(
+    kept.some((row) => row.spec.includes(`#${GIT_COMMIT}`)),
+    `the default must keep the git URL; got ${JSON.stringify(kept.map((row) => row.spec))}`,
+  )
+
+  // The configured default archives with no argument at all.
+  const configured = await pack({ ...defaults.DEFAULTS, vendorGit: true })
+  const configuredLines = pluginsTxt.parse(readFileSync(join(configured.out, 'plugins.txt'), 'utf8')).plugins
+  assert.ok(
+    configuredLines.some((row) => row.spec.startsWith('./vendor/')),
+    `config.vendorGit must reach the packer without an argument; got ${JSON.stringify(configuredLines.map((row) => row.spec))}`,
+  )
+})
+
+test('pack: the configured linkMode decides without an argument', async (t) => {
+  // `linkMode` is the settings-page path: no tool argument, only the
+  // configuration. `vendor` must skip the registry probe entirely (the
+  // decision is already made), `auto` must run it and record one decision
+  // row per link entry (audit #35 ①: only the argument was ever read).
+  const dependencies = { '@scope/thing': 'link:./local-thing', keep: '^1.0.0' }
+  const profile = makeProfile(t, dependencies, '[]\n')
+  const local = join(profile, 'local-thing')
+  mkdirSync(local, { recursive: true })
+  writeFileSync(join(local, 'package.json'), JSON.stringify({ name: '@scope/thing', version: '2.1.0' }))
+
+  const { createTools } = await import('../lib/tools.js')
+  const base = { profileContext: { name: 'test', dir: profile, home: dirname(profile), installAnchor: undefined, version: '0.2.3' } }
+  const packOnce = async (config) => {
+    const out = join(scratch(t), `out-${Math.random().toString(36).slice(2, 8)}`)
+    const tools = createTools(base, config)
+    const result = await tools.find((tool) => tool.name === 'modpack_pack')
+      .execute({ root: out, name: 'link-pack', description: 'd', author: 'a' }, {})
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return result
+  }
+
+  const vendor = await packOnce({ ...defaults.DEFAULTS, linkMode: 'vendor' })
+  assert.deepEqual(vendor.links, [], 'linkMode "vendor" from config must skip the probe, with no argument passed')
+
+  const auto = await packOnce(defaults.DEFAULTS)
+  assert.equal(auto.links.length, 1, `linkMode "auto" must record a decision row; got ${JSON.stringify(auto.links)}`)
+  assert.equal(auto.links[0].name, '@scope/thing')
+})
+
+test('pack_metadata: counts come from the pack and identity is preserved', async (t) => {
+  // The metadata tool used to read THIS machine's profile for its counts and
+  // hardcode configured/vendored/postInstall to 0, then stamp today's
+  // platform over a pack built for several (audit #35 ①).
+  const profile = makeProfile(t, { 'dsh-git-one': `git+https://example.invalid/dsh-git-one.git#${GIT_COMMIT}`, keep: '^1.0.0' }, [
+    '# a bundle patch the fragment counter can count',
+    '- id: git-one',
+    '  name: dsh-git-one',
+  ].join('\n'))
+  writeFileSync(join(profile, 'node_modules', 'dsh-git-one', 'package.json'), JSON.stringify({
+    name: 'dsh-git-one',
+    version: '3.2.1',
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  const { createTools } = await import('../lib/tools.js')
+  const tools = createTools(
+    { profileContext: { name: 'test', dir: profile, home: dirname(profile), installAnchor: undefined, version: '0.2.3' } },
+    defaults.DEFAULTS,
+  )
+  const packTool = tools.find((tool) => tool.name === 'modpack_pack')
+  const metaTool = tools.find((tool) => tool.name === 'modpack_pack_metadata')
+  const root = join(scratch(t), 'pack')
+  const packed = await packTool.execute(
+    { root, name: 'meta-pack', description: 'd', author: 'Tester', vendorGit: true, variables: { TOKEN: 'reader supplies this' } },
+    {},
+  )
+  assert.equal(packed.ok, true, JSON.stringify(packed))
+  const written = JSON.parse(readFileSync(join(root, 'metadata.json'), 'utf8'))
+  const createdAt = written.createdAt
+  const platforms = written.platforms
+
+  const result = await metaTool.execute({ root }, {})
+  assert.equal(result.ok, true, JSON.stringify(result))
+  const metadata = result.metadata
+  // Counts are counted from the pack: 2 plugins.txt rows, 1 vendored tarball,
+  // one fragment file, no post-install script.
+  assert.equal(metadata.counts.plugins, 2, JSON.stringify(metadata.counts))
+  assert.equal(metadata.counts.vendored, 1, JSON.stringify(metadata.counts))
+  assert.equal(metadata.counts.configured, 1, JSON.stringify(metadata.counts))
+  assert.equal(metadata.counts.postInstall, 0, JSON.stringify(metadata.counts))
+  // Identity survives the rewrite.
+  assert.equal(metadata.author, 'Tester')
+  assert.equal(metadata.createdAt, createdAt, 'createdAt must not be rewritten')
+  assert.deepEqual(metadata.platforms, platforms, 'the original platform list must survive')
+  assert.equal(metadata.variables.TOKEN, 'reader supplies this', 'variables must survive a metadata-only rewrite')
+  // And the pack still validates.
+  const inspected = await tools.find((tool) => tool.name === 'modpack_inspect').execute({ root }, {})
+  assert.equal(inspected.ok, true, JSON.stringify(inspected.errors))
+})
+
+test('uninstall: a dry run writes nothing, not even the safety snapshot', async (t) => {
+  // The dry-run promise is "nothing is written"; taking the before-snapshot
+  // anyway leaves a directory the user never asked for (audit #35 ①). A real
+  // run snapshots even when nothing needs removing — that is the safety net.
+  const profile = makeProfile(t, { keep: '^1.0.0' })
+  const { createTools } = await import('../lib/tools.js')
+  const { uninstallModpack } = await import('../lib/installer.js')
+  const tools = createTools(
+    { profileContext: { name: 'test', dir: profile, home: dirname(profile), installAnchor: undefined, version: '0.2.3' } },
+    defaults.DEFAULTS,
+  )
+  const root = join(scratch(t), 'pack')
+  const packed = await tools.find((tool) => tool.name === 'modpack_pack')
+    .execute({ root, name: 'dry-pack', description: 'd', author: 'a' }, {})
+  assert.equal(packed.ok, true, JSON.stringify(packed))
+
+  const dry = await uninstallModpack(root, undefined, { profileDir: profile, dryRun: true })
+  assert.equal(dry.ok, true, JSON.stringify(dry))
+  assert.equal(fsx.isDirectory(join(profile, '.dsh-modpack-snapshots')), false, 'a dry run must not create a snapshot')
+
+  // The real run snapshots FIRST, before touching anything — that is the
+  // safety net this test pins. (The removal itself then fails on the mock
+  // profile: there is no plugin manager to talk to. Its outcome is not the
+  // fact under test; the snapshot existing before any removal is.)
+  const real = await uninstallModpack(root, undefined, { profileDir: profile })
+  assert.equal(fsx.isDirectory(join(profile, '.dsh-modpack-snapshots')), true, 'a real run always snapshots first')
+})
+
 test('vendor: a symlink inside the package is archived, one that escapes is not', async (t) => {
   const { vendorDirectory } = await import('../lib/packer.js')
   const fsx = await import('../lib/fsx.js')
