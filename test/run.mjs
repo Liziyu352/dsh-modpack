@@ -21,7 +21,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { gunzipSync } from 'node:zlib'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import hostSemver from 'semver'
 
 import * as semver from '../lib/semver.js'
 import * as yaml from '../lib/yaml.js'
@@ -1400,4 +1402,27 @@ test('ops-catalog: writes its own catalog and only claims an unset ops-ptc row',
   const off = await ensureOpsCatalog({ ctx, home: offRoot, config: { opsCatalog: false } })
   assert.equal(off.note, 'opsCatalog disabled by config')
   assert.equal(fsx.isFile(join(offRoot, CATALOG_RELATIVE)), false)
+})
+
+// The engines.dsh range must keep matching the DSH lines this plugin was
+// actually tested on, judged exactly the way the host judges it at boot
+// (packages/boot/app-boot/src/plugin-compatibility.ts:52 — semver.satisfies
+// with includePrerelease: true). If the range drifts, a profile boot silently
+// skips the plugin and the whole modpack tool surface goes dark.
+const manifest = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
+)
+const declaredRange = manifest.engines.dsh
+const hostSatisfies = (version) => hostSemver.satisfies(version, declaredRange, { includePrerelease: true })
+
+test('engines: the declared range accepts every dsh line this plugin was tested on', () => {
+  assert.equal(hostSatisfies('0.2.3'), true, 'the 0.2.x line the profile ran for weeks')
+  assert.equal(hostSatisfies('0.2.4-alpha.1'), true)
+  assert.equal(hostSatisfies('0.4.0-alpha.1'), true, 'the line the 2026-12-25 adaptation was verified on')
+  assert.equal(hostSatisfies('0.4.0'), true, '0.4.0 final must load without a range bump')
+})
+
+test('engines: the declared range still refuses untested lines', () => {
+  assert.equal(hostSatisfies('0.3.5'), false, '0.3.x was never tested; keep it excluded')
+  assert.equal(hostSatisfies('0.5.0-0'), false, 'the next major line stays outside the claim')
 })

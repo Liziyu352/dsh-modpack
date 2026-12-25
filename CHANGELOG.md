@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.7 — 2026-12-25 — DSH 0.4.0 适配：engines.dsh 更新为实测范围
+
+- `engines.dsh` 从 `>=0.2.3-0 <0.3.0` 更新为 `>=0.2.3-0 <0.3.0-0 || >=0.4.0-alpha.1 <0.5.0-0`。DSH 启动检查用 `semver.satisfies(version, range, { includePrerelease: true })`（app-boot `plugin-compatibility.ts:52`）；0.3.x 从未实测，显式排除。
+- 0.4.0-alpha.1 静态排查全过：无旧式 `ctx.on/once`（仅子进程事件）、无 `agent/request-error` 监听、不使用 workflow/Ralph/子代理后台派遣/`ctx.storage`、4 个工具的 `output:{schema,render}` 与 0.4.0 `ToolDefinition` 契约一致、路由 `kind:'exact'` 契约未变（webserver types:96 仍文档化）、注入服务 `tools`/`skills`/`webServer`/`systemPrompt` 与 `profileContext`/`pluginManager` 在 0.4.0 全部存续、`configForms` 存在、client.js 仅 `require('react')`、bundle patch 无 config 块（defaults 与 schema 同源，严格配置校验不拒绝）。
+- 回归防线：`test/run.mjs` 新增两条 engines 测试，用与宿主相同的 satisfies 调用（semver devDependency，仅测试用）断言 0.2.x/0.4.0 通过、0.3.x 与 0.5.0-0 拒绝（70/70）。
+- v3 存储迁移不涉及本插件：不使用 `ctx.storage`，打包/安装产物全部是显式文件路径；无数据转换、无不可逆点。动态验证（重启加载→清单→配置写入→重启恢复）随重启窗口执行。
+
 ## 0.3.6 — 2026-12-24
 
 - finalize: a plain https tarball-URL row (a plugin installed from a release URL) no longer reports `unparsable-spec`; file-shaped specs dedup on the spec itself, same rule as vendor rows.
