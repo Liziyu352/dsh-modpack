@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.3.9 — 2026-12-25 — 审计组②：post-install 按 v1-04 契约接通
+
+对照 t-a80d2ccb 组②与 docs/v1-04 §3/§5 实施；回归测试 4 条（78/78）。
+
+### Fixed
+
+- **平台匹配改为 §3 阶梯**（原为精确文件名）：`install-<os>-<arch>` →
+  `install-<os>` → `install-<arch>` → `install-all` → 无则静默跳过；
+  只取第一个，不叠加。`inspect` 与 `runPostInstall` 共用新的
+  `matchPostInstall()`；os-arch 与 os 两级同时存在时按文档 warn
+  （"两个都匹配，只用了 1"）。安装结果不再取 `postInstall[0]`，
+  而是取**匹配到的那一行**。
+- **环境变量名对齐文档**：`DSH_MODPACK_*` → `DSHMODPACK_NAME` /
+  `DSHMODPACK_VERSION` / `DSHMODPACK_ROOT`（原来没有 VERSION，多了一个
+  文档没写的 DSH_VERSION）；脚本骨架注释同步。
+- **`--modpack-root` CLI 参数**：执行与 dryRun 都把整合包根目录作为
+  `--modpack-root <path>` 传给脚本（docs/v1-04 §5）。
+- **取消即终止**：`spawn` 挂上工具执行的 `signal`，用户取消不再留下
+  后台还在跑的脚本（docs/v1-04 §5.1）。
+
+### Added
+
+- **用户批准前置（docs/v1-04 §5 的第二道闸）**：`modpack_run_post_install`
+  在 `confirm: true` 与 `allowPostInstall` 设置之外，还会通过
+  `ctx.userQuestions.ask()` 现场问一次；选 Skip（或无回答）返回
+  `cancelled: true` 并附手动运行提示，不 spawn。没有 userQuestions 服务的
+  组合环境下退化为仅 confirm 闸（行为不变）。
+- 回归测试：阶梯四级 + 歧义标记 + windows 扩展名；inspect 匹配行与
+  "都不是本机的" 告警；dryRun 报告阶梯结果与 --modpack-root；拒绝不
+  spawn、批准真执行。
+
 ## 0.3.8 — 2026-12-25 — 审计组①：六个静默失效修复
 
 对照 t-a80d2ccb 审计逐条实施；每条都有回归测试钉住（test/run.mjs 74/74）。

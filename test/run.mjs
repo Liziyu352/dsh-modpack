@@ -35,7 +35,7 @@ import * as profile from '../lib/profile.js'
 import * as configMerge from '../lib/config-merge.js'
 import * as defaults from '../lib/defaults.js'
 import * as errors from '../lib/errors.js'
-import { planPlugins, buildMetadata, dshRangeOf, platformOf, writeModpack } from '../lib/packer.js'
+import { planPlugins, buildMetadata, dshRangeOf, platformOf, writeModpack, matchPostInstall } from '../lib/packer.js'
 
 /** A scratch directory that is removed even when a test throws. */
 function scratch(t) {
@@ -1593,4 +1593,94 @@ test('engines: the declared range accepts every dsh line this plugin was tested 
 test('engines: the declared range still refuses untested lines', () => {
   assert.equal(hostSatisfies('0.3.5'), false, '0.3.x was never tested; keep it excluded')
   assert.equal(hostSatisfies('0.5.0-0'), false, 'the next major line stays outside the claim')
+})
+
+test('post-install: the ladder picks the first match, never stacks (docs/v1-04 §3)', () => {
+  // Level 1 beats level 2 even when both exist — and says so.
+  const both = matchPostInstall(['install-linux-x64.sh', 'install-linux.sh'], 'linux-x64')
+  assert.equal(both.file, 'install-linux-x64.sh')
+  assert.equal(both.level, 1)
+  assert.equal(both.ambiguity, true, 'two matches must be flagged, not silently stacked')
+  // Each rung answers only when the ones above it are absent.
+  assert.equal(matchPostInstall(['install-linux.sh'], 'linux-x64').level, 2)
+  assert.equal(matchPostInstall(['install-x64.sh'], 'linux-x64').level, 3)
+  assert.equal(matchPostInstall(['install-all.sh'], 'linux-x64').level, 4)
+  // Level 5: nothing matches — skip silently, and a bare-os windows pack
+  // uses the PowerShell extension.
+  assert.equal(matchPostInstall(['install-darwin-arm64.sh'], 'linux-x64'), null)
+  assert.equal(matchPostInstall(['install-windows.ps1'], 'windows-x64').file, 'install-windows.ps1')
+})
+
+test('post-install: an inspect marks the ladder match, not the first file', async (t) => {
+  const root = scratch(t)
+  writeFileSync(join(root, 'metadata.json'), JSON.stringify({
+    name: 'ladder-pack', displayName: 'Ladder Pack', description: '', version: '1.0.0',
+    author: 'tester', dsh: { version: '0.2.3', built: '2026-01-01' },
+    platforms: ['linux-x64'], counts: { plugins: 0, configured: 0, vendored: 0, postInstall: 1 },
+  }))
+  writeFileSync(join(root, 'plugins.txt'), '')
+  const dir = join(root, 'post-install')
+  mkdirSync(dir)
+  // The os-level script sorts FIRST on disk; the arch-level one must still win.
+  writeFileSync(join(dir, 'install-linux.sh'), '# os level\nexit 0\n')
+  writeFileSync(join(dir, 'install-linux-x64.sh'), '# arch level\nexit 0\n')
+  const { inspectModpack } = await import('../lib/installer.js')
+  const inspection = inspectModpack(root, { platform: 'linux-x64' })
+  assert.equal(inspection.warnings.some((row) => /both the/.test(row)), true, JSON.stringify(inspection.warnings))
+  const matched = inspection.postInstall.filter((row) => row.matched === true)
+  assert.equal(matched.length, 1, JSON.stringify(inspection.postInstall))
+  assert.equal(matched[0].file, 'post-install/install-linux-x64.sh')
+  // A pack with scripts for other machines only says so instead of offering one.
+  rmSync(join(dir, 'install-linux-x64.sh'))
+  rmSync(join(dir, 'install-linux.sh'))
+  writeFileSync(join(dir, 'install-darwin-arm64.sh'), 'exit 0\n')
+  const foreign = inspectModpack(root, { platform: 'linux-x64' })
+  assert.equal(foreign.postInstall.every((row) => row.matched === false), true)
+  assert.equal(foreign.warnings.some((row) => /none for linux-x64/.test(row)), true)
+})
+
+test('post-install: a dry run reports the ladder match and --modpack-root without spawning', async (t) => {
+  const root = scratch(t)
+  writeFileSync(join(root, 'metadata.json'), JSON.stringify({ name: 'dry-pack', version: '2.0.0' }))
+  const dir = join(root, 'post-install')
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'install-all.sh'), '# would do real work\nexit 0\n')
+  const { runPostInstall } = await import('../lib/installer.js')
+  const dry = await runPostInstall(root, { platform: 'linux-x64', dryRun: true })
+  assert.equal(dry.ok, true, JSON.stringify(dry))
+  assert.equal(dry.dryRun, true)
+  assert.equal(dry.path, 'post-install/install-all.sh', 'the all-level script answers when nothing closer exists')
+  assert.equal(dry.args.includes('--modpack-root'), true, 'docs/v1-04 §5 passes the root as a CLI argument too')
+  assert.equal(dry.args[dry.args.indexOf('--modpack-root') + 1], root)
+})
+
+test('run_post_install: a declined user answer never spawns the script', async (t) => {
+  const root = scratch(t)
+  writeFileSync(join(root, 'metadata.json'), JSON.stringify({ name: 'ask-pack', version: '1.0.0' }))
+  const dir = join(root, 'post-install')
+  mkdirSync(dir)
+  const marker = join(root, 'marker.txt')
+  writeFileSync(join(dir, 'install-all.sh'), `touch '${marker}'\nexit 0\n`)
+  const { createTools } = await import('../lib/tools.js')
+  const asked = []
+  const answers = { selected: ['Skip'] }
+  const tools = createTools(
+    {
+      profileContext: { name: 'test', dir: root, home: dirname(root), version: '0.2.3' },
+      userQuestions: { ask: async (question) => { asked.push(question); return { answers: [{ id: 'dsh-modpack-post-install', selected: answers.selected }] } } },
+    },
+    { ...defaults.DEFAULTS, allowPostInstall: true },
+  )
+  const tool = tools.find((row) => row.name === 'modpack_run_post_install')
+  const declined = await tool.execute({ root, confirm: true }, {})
+  assert.equal(declined.ok, true, JSON.stringify(declined))
+  assert.equal(declined.cancelled, true, 'a Skip answer must not be reported as an execution')
+  assert.equal(fsx.isFile(marker), false, 'a declined approval must not spawn the script')
+  assert.equal(asked.length, 1, 'the user must actually be asked, not assumed')
+  answers.selected = ['Approve']
+  const approved = await tool.execute({ root, confirm: true }, {})
+  assert.equal(approved.ok, true, JSON.stringify(approved))
+  assert.equal(approved.cancelled, undefined)
+  assert.equal(approved.exitCode, 0)
+  assert.equal(fsx.isFile(marker), true, 'an approved run executes the script')
 })
