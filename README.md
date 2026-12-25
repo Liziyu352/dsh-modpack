@@ -39,14 +39,16 @@ Ask the model, or call the tools directly:
 | Preview an install | `modpack_plan_install` |
 | Install it | `modpack_install` |
 | Undo an install | `modpack_uninstall` |
-| List/restore snapshots | `modpack_snapshots` |
+| List/prune snapshots | `modpack_snapshots` |
 | Create a profile from scratch | `modpack_init_profile` |
 
-A pack is a directory or a git URL:
+A pack is a directory — typically a git checkout you cloned first
+(`modpack_install` reads it in place; there is no install-from-URL step):
 
 ```
+git clone https://github.com/you/my-env ~/packs/my-env
 modpack_inspect  { root: "~/packs/my-env" }
-modpack_install  { root: "https://github.com/you/my-env" }
+modpack_install  { root: "~/packs/my-env" }
 ```
 
 ## Safety
@@ -55,7 +57,10 @@ modpack_install  { root: "https://github.com/you/my-env" }
 - **Installing takes a snapshot first** and rolls back to it if anything fails, including
   `node_modules` when the target is not the profile DSH is running in.
 - **Secrets are blanked by default.** Keys named like credentials, and values shaped like them, are
-  written as `""` and listed in the file header. `redact: "none"` exists and is a deliberate choice.
+  written as `""` and listed in the file header. Three modes: `auto` (default) matches key names by
+  word segment (`hub.token`, `db_password`) plus value shapes; `all` is deliberately blunt — any key
+  *containing* a secret word is blanked too (`tokenRefreshInterval` goes); `none` turns the key rules
+  off but value shapes are still caught, because an unmasked credential is never what anyone meant.
 - **post-install scripts never run on their own.** An install reports them; running one is a separate
   call with its own confirmation.
 - **A conflicting plugin is never resolved silently.** Three options are offered and the install stops.

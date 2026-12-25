@@ -85,12 +85,14 @@ Tool `modpack_run_post_install` 存在，但必须同时满足：
 参数（都从 `metadata.json` 的 `variables` 传进去）：
 
 - 环境变量：`DSHMODPACK_NAME` / `DSHMODPACK_VERSION` / `DSHMODPACK_ROOT`（整合包根目录绝对路径）
+- CLI 参数：`--modpack-root <root>` —— 与环境变量冗余传一份；bash 之外的语言读 argv 比读环境变量顺手。
+- 工作目录 = 脚本所在目录（整合包根下无所谓层级，因为根目录同时从两处给出）。
 - CLI 参数：`--modpack-root <path> --dry-run`（若脚本支持）
 
 ### 5.1 超时与取消
 
 - 默认 10 分钟超时，`modpack_run_post_install` 可配。
-- `exec.signal` 传到底层 `ctx.subprocess`，用户取消即终止。
+- `exec.signal` 传给 `spawn`，用户取消即终止（子进程收到 SIGTERM，安装器用 Node 自己的 spawn，不经过 ctx.subprocess）。
 - 输出**流式收集**，结束后返回完整 stdout/stderr（截断到 32KB）+ 退出码。
 
 ### 5.2 失败不阻断

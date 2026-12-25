@@ -223,6 +223,26 @@ test('redact: blanking keeps the shape so a config stays loadable', () => {
   assert.deepEqual(result.redacted.sort(), ['hub.token', 'password'])
 })
 
+test('redact: the three modes actually differ (audit: all must not be auto)', () => {
+  // auto's word-segment rules catch leading and trailing derivatives
+  // (tokenRefreshInterval, tokenMapStore) but keep a key where the sensitive
+  // word is buried mid-name (storeTokenMap — both neighbours are words).
+  const target = { storeTokenMap: 'mem', monkey: 'primate', password: 'x' }
+  const auto = redact.redactValue(target)
+  assert.deepEqual(auto.value, { storeTokenMap: 'mem', monkey: 'primate', password: '' })
+  // all is opt-in paranoia: any key CONTAINING a five-letter secret word goes,
+  // while the vetoes (monkey is not a key) still hold.
+  const all = redact.redactValue(target, { expandKeys: true })
+  assert.deepEqual(all.value, { storeTokenMap: '', monkey: 'primate', password: '' })
+  assert.deepEqual(all.redacted.sort(), ['password', 'storeTokenMap'])
+  // none keeps every value but still blanks value-shaped secrets: an unmasked
+  // credential is never what anyone meant.
+  const shaped = { storeTokenMap: 'mem', note: 'bearer sk-abcdef0123456789' }
+  const none = redact.redactValue(shaped, { redactSecrets: false })
+  assert.deepEqual(none.value, { storeTokenMap: 'mem', note: '' })
+  assert.deepEqual(none.redacted, ['note'])
+})
+
 test('redact: a secret value under an innocent key is still caught', () => {
   assert.equal(redact.looksSecret('ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), true)
   assert.equal(redact.looksSecret('sk-live-abcdefghijklmnop'), true)

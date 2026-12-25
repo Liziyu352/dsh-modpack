@@ -210,6 +210,11 @@ export async function registries()             // → pluginManager.registries
 | 19 | `routes.js` | 结果页 | 浏览器打开 |
 | 20 | README / CHANGELOG / locale | 发布材料 | |
 
+> 落地差异：这张表是设计期的模块切分，实现时合并了两处 —— `metadata.js`
+> 并进 `packer.js`（metadata 只被打包侧读写），`post-install.js` 并进
+> `installer.js`（查找）与 `packer.js` 的 `matchPostInstall()`（阶梯匹配）。
+> `lib/` 里没有这两个文件；按名称找实现请搜函数而不是文件。
+
 **关键安全点**：第 13–15 步**必须在临时 profile（`~/.dsh/profiles/modpack-test/`）上做**，绝不碰 `web`。
 
 ## 6. 测试策略

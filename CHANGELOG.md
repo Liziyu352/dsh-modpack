@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.3.10 — 2026-12-25 — 审计组③：文档与说明对齐实现
+
+对照 t-a80d2ccb 组③实施；6 处描述改成实现真实行为，新增 1 条回归测试（79/79）。
+
+### Fixed
+
+- `modpack_snapshots` 工具描述不再说"整个还原"：快照只含配置与清单文件，
+  不含 node_modules；还原靠手动拷回。README 工具表同步（List/restore →
+  List/prune）。
+- README 不再承诺"从 git URL 安装"：安装器只接受本地目录，示例改为
+  `git clone` 后就地安装。
+- **redact 三档语义分开**（原来 all 与 auto 完全同效）：`auto` 按词段
+  规则（`isSecretKey`）+ 值形状；`all` 改为键名**包含**五字母以上敏感词
+  即脱敏（`isSecretKeyBroad`，`storeTokenMap` 这类也会被清，monkey 等
+  look-alike 仍豁免）；`none` 只关按键名规则，值形状兜底仍在。工具描述
+  与 README 写清三档差异；测试钉住三档各自的输出。
+- `/status` 补 `config.linkMode` 与 `opsCatalog`（设置页不展示的这两项
+  从这里读）。
+- docs/v1-04 §5：信号传递表述改为"传给 spawn"（安装器用 Node spawn，
+  不经过 ctx.subprocess）；补 `--modpack-root` CLI 参数一节。
+- docs/v1-09 模块表加落地差异说明：`metadata.js` 并进 `packer.js`、
+  `post-install.js` 并进 `installer.js`/`matchPostInstall()`，按函数名
+  找实现。
+
+### Added
+
+- 回归测试 `redact: the three modes actually differ`：auto/all/none 三档
+  各自的真实输出（auto 保留 storeTokenMap、all 清掉、none 只留值形状）。
+
 ## 0.3.9 — 2026-12-25 — 审计组②：post-install 按 v1-04 契约接通
 
 对照 t-a80d2ccb 组②与 docs/v1-04 §3/§5 实施；回归测试 4 条（78/78）。
